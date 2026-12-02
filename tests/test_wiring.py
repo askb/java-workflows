@@ -273,6 +273,7 @@ class SbomEnvironmentGuard(GuardCase):
             '{"cyclonedx_cli_version": "x"}',
             '{"PYTHON_CMD": "x"}',
             '{"Image_Archive_Directory": "x"}',
+            '{"merge_root_name": "x"}',
         ):
             with self.subTest(value=value):
                 verdict = self.run_guard(ENV_VARS=value)
