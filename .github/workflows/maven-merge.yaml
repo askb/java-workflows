@@ -385,6 +385,14 @@ on:
           SHA-256 of the packed m2repo artefact's manifest, the
           expected-digest an unpack of it must match
         value: ${{ jobs.build.outputs.m2repo_digest }}
+      grype_provenance_source:
+        description: >-
+          JSON object from grype-scan-action mapping each scanned SBOM
+          to the classifier that sorted its findings into direct and
+          transitive: 'sbom-graph' when it read the document's
+          dependency graph, 'file' or 'none' otherwise; empty when the
+          scan did not run.
+        value: ${{ jobs.grype.outputs.provenance_source }}
 
 permissions: {}
 
@@ -1874,6 +1882,8 @@ jobs:
     timeout-minutes: ${{ inputs.grype_timeout_minutes }}
     permissions:
       contents: read
+    outputs:
+      provenance_source: ${{ steps.grype-audit.outputs.provenance-source }}
     steps:
       - name: 'Load egress allow-list'
         # yamllint disable-line rule:line-length

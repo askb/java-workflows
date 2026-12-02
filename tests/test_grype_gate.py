@@ -1625,11 +1625,15 @@ class GateVerdictOutputs(ContractCase):
         ("grype_provenance_source", "provenance_source", "provenance-source"),
     )
 
-    def check_outputs(self, workflow: Workflow) -> None:
+    def check_outputs(
+        self,
+        workflow: Workflow,
+        expected: tuple[tuple[str, str, str], ...] = OUTPUTS,
+    ) -> None:
         """Fail unless each verdict output flows from the scanner."""
         outputs = call_outputs(workflow)
         grype = outputs_of(job_of(workflow, "grype"))
-        for output, job_output, action_output in self.OUTPUTS:
+        for output, job_output, action_output in expected:
             self.assertEqual(
                 text(section(outputs, output).get("value")),
                 f"${{{{ jobs.grype.outputs.{job_output} }}}}",
@@ -1647,6 +1651,20 @@ class GateVerdictOutputs(ContractCase):
         for lane in LANES:
             with self.subTest(lane=lane):
                 self.check_outputs(load_workflow(lane))
+
+    def check_merge_outputs(self, workflow: Workflow) -> None:
+        """Fail unless the merge lane publishes the provenance output."""
+        self.check_outputs(workflow, self.OUTPUTS[2:])
+
+    def test_the_merge_lane_publishes_provenance(self) -> None:
+        """The merge lane publishes the provenance output as well."""
+        self.check_merge_outputs(load_workflow(MERGE))
+
+    def test_a_merge_lane_without_provenance_fails(self) -> None:
+        """A merge lane without grype_provenance_source fails."""
+        workflow = mutated(load_workflow(MERGE))
+        del call_outputs(workflow)["grype_provenance_source"]
+        self.assert_check_fails(self.check_merge_outputs, workflow)
 
     def test_a_missing_output_fails(self) -> None:
         """A lane without grype_gate_reason fails the check."""
