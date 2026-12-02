@@ -212,15 +212,17 @@ The Maven lanes take `sbom_source`. Under `generate`, the default,
 `sbom-action` resolves the graph as below, and retries a reactor whose
 root sets `maven.deploy.skip` with `-Dcyclonedx.skipNotDeployed=false`.
 Under `build`, `sbom-action`'s `merge` mode replaces it, merging the
-`target/bom.json` each module's `cyclonedx-maven-plugin` `makeBom`
-wrote during the build into one document under a `reactor:` root. It
-runs no Maven, JDK or network request, so the POM guard, the SBOM's
-environment-name checks and the global settings stay with `generate`.
-It writes `sbom-cyclonedx.json` alone, which the upload takes on its
-own, and the Grype job reads it unchanged; the lanes publish
-`grype-scan-action`'s `provenance-source` as `grype_provenance_source`,
-so a caller can see the scan read the merged graph. The README lists
-what the merge skips, prunes and fails on.
+`target/bom.json` each module's `cyclonedx-maven-plugin` `makeBom` wrote
+during the build into one document under a `reactor:` root. It runs no
+Maven, JDK or network request, so the SBOM's environment-name checks and
+the global settings stay with `generate`. The POM guard runs under both,
+but under `build` passes a `pom.xml` in a subdirectory and fails a POM
+under another name, since the merge reads BOMs only from directories
+holding a `pom.xml`. It writes `sbom-cyclonedx.json` alone, which the
+upload takes on its own, and the Grype job reads it unchanged; the lanes
+publish `grype-scan-action`'s `provenance-source` as
+`grype_provenance_source`, so a caller can see the scan read the merged
+graph. The README lists what the merge skips, prunes and fails on.
 
 Both lanes use `sbom-action`'s `cyclonedx` backend, because a Java
 build file is an input to dependency resolution rather than a product
@@ -308,16 +310,17 @@ any POM other than `pom.xml` and `sbom_enabled` is set under `generate`,
 the build job fails before checkout rather than describe a different
 project from the one built under the same name; the caller sets
 `path_prefix` to the POM's directory instead, or `sbom_enabled: false`.
-A warning would still upload the wrong document for Grype to pass. The
-SBOM steps run on `!cancelled()`, so they require both guards to have
-succeeded by name rather than relying on the implicit `success()` gate.
-The Gradle lane fails closed the same way on the project-selection
-options in `build_arguments`, which forwards the property options
-(`-P`/`-D` and their long forms) and leaves out tasks and other flags.
-`maven-build-action` removes its own settings file when it finishes, so
-the secret is written again to a private file under `RUNNER_TEMP`, only
-when set, and removed on `always()`. One difference remains:
-`maven-build-action` expands workspace variables such as
+Under `build` it fails only a POM not named `pom.xml`, which the merge
+cannot find. A warning would still upload the wrong document for Grype
+to pass. The SBOM steps run on `!cancelled()`, so they require both
+guards to have succeeded by name rather than relying on the implicit
+`success()` gate. The Gradle lane fails closed the same way on the
+project-selection options in `build_arguments`, which forwards the
+property options (`-P`/`-D` and their long forms) and leaves out tasks
+and other flags. `maven-build-action` removes its own settings file when
+it finishes, so the secret is written again to a private file under
+`RUNNER_TEMP`, only when set, and removed on `always()`. One difference
+remains: `maven-build-action` expands workspace variables such as
 `${GITHUB_WORKSPACE}` in `mvn_opts` and `mvn_params`, and the SBOM path
 passes them to Maven unexpanded.
 

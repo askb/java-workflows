@@ -121,10 +121,13 @@ module's CycloneDX document, or when no module wrote one. The job
 summary counts the modules it merged and the `pom.xml` directories that
 wrote no BOM. In the verify lane the merge needs a successful build,
 since a failed one may stop before some modules write theirs. Under
-`build` the upload takes `sbom-cyclonedx.json` alone, and neither the
-POM guard below nor the environment guard's checks for the SBOM step
-apply, since the merge runs no Maven of its own. Any other value fails
-the input check before the build.
+`build` the upload takes `sbom-cyclonedx.json` alone, and the
+environment guard's checks for the SBOM step do not apply, since the
+merge runs no Maven of its own. The POM guard below passes a `pom.xml`
+in a subdirectory, and fails a POM under another name, since the merge
+reads BOMs from directories holding a `pom.xml` and no others. An
+`sbom_source` other than these two fails the input check before the
+build.
 
 The per-step timeout inputs (`tests_timeout_minutes`,
 `sbom_timeout_minutes`, `cbom_timeout_minutes`) each bound their own

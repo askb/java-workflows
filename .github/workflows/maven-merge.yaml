@@ -691,14 +691,16 @@ jobs:
       # sbom-action resolves path_prefix/pom.xml and rejects -f/--file,
       # so a build of any other POM would leave the SBOM describing a
       # different project from the one deployed. Fail rather than
-      # upload it. Skipped with the SBOM, and under sbom_source: build,
-      # which merges the BOMs the build of that POM wrote.
+      # upload it. Skipped with the SBOM. Under sbom_source: build it
+      # passes a POM in a subdirectory and fails one under another
+      # name, since the merge reads BOMs only beside a pom.xml.
       - name: 'Require the POM the SBOM resolves'
         id: pom-guard
-        if: inputs.sbom_enabled && inputs.sbom_source == 'generate'
+        if: inputs.sbom_enabled
         shell: bash
         env:
           MVN_POM_FILE: ${{ inputs.mvn_pom_file }}
+          SBOM_SOURCE: ${{ inputs.sbom_source }}
         run: |
           set -euo pipefail
           pom="${MVN_POM_FILE}"
@@ -713,6 +715,16 @@ jobs:
           shown="${MVN_POM_FILE//'%'/'%25'}"
           shown="${shown//$'\r'/'%0D'}"
           shown="${shown//$'\n'/'%0A'}"
+          if [ "${SBOM_SOURCE}" = 'build' ]; then
+            case "${pom}" in
+              */pom.xml) exit 0 ;;
+            esac
+            echo "::error::mvn_pom_file selects '${shown}', but the" \
+              "merge reads target/bom.json only from directories" \
+              "holding a pom.xml, so it would find no BOM for the" \
+              "build. Name the POM pom.xml, or set sbom_enabled: false."
+            exit 1
+          fi
           echo "::error::mvn_pom_file selects '${shown}', but the" \
             "SBOM step resolves path_prefix/pom.xml, so the SBOM would" \
             "not describe the build. Set path_prefix to the directory" \

@@ -877,15 +877,18 @@ jobs:
       # fail rather than upload it. The Gradle lane fails the same way
       # on its project-selection options. Runs first: it needs no
       # checkout, so a mismatch costs nothing. Skipped with the SBOM,
-      # which is how a caller builds another POM, and under
-      # sbom_source: build, where the SBOM resolves nothing and merges
-      # the BOMs the build of that POM wrote.
+      # which is how a caller builds another POM. Under sbom_source:
+      # build the SBOM resolves nothing, and the merge reads the BOMs
+      # the build wrote, but only from directories holding a pom.xml,
+      # so a POM in a subdirectory passes and one under another name
+      # fails rather than leave the merge with no BOM to find.
       - name: 'Require the POM the SBOM resolves'
         id: pom-guard
-        if: inputs.sbom_enabled && inputs.sbom_source == 'generate'
+        if: inputs.sbom_enabled
         shell: bash
         env:
           MVN_POM_FILE: ${{ inputs.mvn_pom_file }}
+          SBOM_SOURCE: ${{ inputs.sbom_source }}
         run: |
           set -euo pipefail
           pom="${MVN_POM_FILE}"
@@ -900,6 +903,16 @@ jobs:
           shown="${MVN_POM_FILE//'%'/'%25'}"
           shown="${shown//$'\r'/'%0D'}"
           shown="${shown//$'\n'/'%0A'}"
+          if [ "${SBOM_SOURCE}" = 'build' ]; then
+            case "${pom}" in
+              */pom.xml) exit 0 ;;
+            esac
+            echo "::error::mvn_pom_file selects '${shown}', but the" \
+              "merge reads target/bom.json only from directories" \
+              "holding a pom.xml, so it would find no BOM for the" \
+              "build. Name the POM pom.xml, or set sbom_enabled: false."
+            exit 1
+          fi
           echo "::error::mvn_pom_file selects '${shown}', but the" \
             "SBOM step resolves path_prefix/pom.xml, so the SBOM would" \
             "not describe the build. Set path_prefix to the directory" \

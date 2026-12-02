@@ -202,11 +202,14 @@ class SbomPomGuard(GuardCase):
     step = POM_GUARD
 
     def test_accepts_the_root_pom(self) -> None:
-        """The default and each spelling of the root POM pass."""
-        for pom in ("", "pom.xml", "./pom.xml", "././pom.xml"):
-            with self.subTest(pom=pom):
-                verdict = self.run_guard(MVN_POM_FILE=pom)
-                self.assert_passes(verdict, f"POM guard accepts '{pom}'")
+        """The default and each spelling of the root POM pass either source."""
+        for source in ("generate", "build"):
+            for pom in ("", "pom.xml", "./pom.xml", "././pom.xml"):
+                with self.subTest(source=source, pom=pom):
+                    verdict = self.run_guard(
+                        MVN_POM_FILE=pom, SBOM_SOURCE=source
+                    )
+                    self.assert_passes(verdict, f"POM guard accepts '{pom}'")
 
     def test_rejects_any_other_pom(self) -> None:
         """A POM in a subdirectory, under another name or as a directory fails.
@@ -215,17 +218,40 @@ class SbomPomGuard(GuardCase):
         """
         for pom in ("core/pom.xml", "build-pom.xml", "pom.xml/"):
             with self.subTest(pom=pom):
-                verdict = self.run_guard(MVN_POM_FILE=pom)
+                verdict = self.run_guard(
+                    MVN_POM_FILE=pom, SBOM_SOURCE="generate"
+                )
+                self.assert_fails(verdict, f"POM guard rejects '{pom}'")
+
+    def test_merge_accepts_a_pom_in_a_subdirectory(self) -> None:
+        """Under 'build' a pom.xml anywhere passes: the merge finds it."""
+        for pom in ("core/pom.xml", "./a/b/pom.xml"):
+            with self.subTest(pom=pom):
+                verdict = self.run_guard(MVN_POM_FILE=pom, SBOM_SOURCE="build")
+                self.assert_passes(verdict, f"POM guard accepts '{pom}'")
+
+    def test_merge_rejects_another_name(self) -> None:
+        """Under 'build' a POM not named pom.xml fails.
+
+        The merge reads BOMs only from directories holding a pom.xml.
+        """
+        for pom in ("build.xml", "core/build-pom.xml", "pom.xml/"):
+            with self.subTest(pom=pom):
+                verdict = self.run_guard(MVN_POM_FILE=pom, SBOM_SOURCE="build")
                 self.assert_fails(verdict, f"POM guard rejects '{pom}'")
 
     def test_rejects_a_line_break(self) -> None:
         """A line break fails without starting a workflow command."""
-        verdict = self.run_guard(MVN_POM_FILE="x\n::warning::injected")
-        self.assert_fails(verdict, "POM guard rejects a line break")
-        self.assertFalse(
-            verdict.warned(),
-            "POM guard let a line break start a workflow command",
-        )
+        for source in ("generate", "build"):
+            with self.subTest(source=source):
+                verdict = self.run_guard(
+                    MVN_POM_FILE="x\n::warning::injected", SBOM_SOURCE=source
+                )
+                self.assert_fails(verdict, "POM guard rejects a line break")
+                self.assertFalse(
+                    verdict.warned(),
+                    "POM guard let a line break start a workflow command",
+                )
 
 
 class SbomEnvironmentGuard(GuardCase):
@@ -835,7 +861,7 @@ class SbomSourceWiring(ContractCase):
     def check_paths(self, workflow: Workflow, name: str) -> None:
         """Fail unless each SBOM step is gated on its own source."""
         build = job_of(workflow, "build")
-        gated = [POM_GUARD, SBOM_STEP]
+        gated = [SBOM_STEP]
         if name == MAVEN:
             gated += [ENV_GUARD, "Install Maven global settings"]
         for step in gated:
@@ -844,6 +870,17 @@ class SbomSourceWiring(ContractCase):
                 text(step_of(build, step).get("if")),
                 f"{name}: '{step}' runs under sbom_source: build",
             )
+        guard = step_of(build, POM_GUARD)
+        self.assertNotIn(
+            "sbom_source",
+            text(guard.get("if")),
+            f"{name}: '{POM_GUARD}' skips the merge's POM check",
+        )
+        self.assertEqual(
+            text(guard.get("env", {}).get("SBOM_SOURCE")),
+            "${{ inputs.sbom_source }}",
+            f"{name}: '{POM_GUARD}' cannot tell the sources apart",
+        )
         merge = step_of(build, SBOM_MERGE)
         self.assertIn(
             MERGES,
@@ -934,13 +971,23 @@ class SbomSourceWiring(ContractCase):
         """The merge lane refuses SBOM names only when it resolves."""
         self.check_merge_guard_resolves(load_workflow(MERGE))
 
-    def test_a_guard_under_build_fails(self) -> None:
-        """A POM guard left on under 'build' fails the check."""
+    def test_a_generate_step_under_build_fails(self) -> None:
+        """A generate step left on under 'build' fails the check."""
+        for name in (MAVEN, MERGE):
+            with self.subTest(workflow=name):
+                workflow = load_workflow(name)
+                step_of(job_of(workflow, "build"), SBOM_STEP)["if"] = (
+                    "inputs.sbom_enabled"
+                )
+                self.assert_check_fails(self.check_paths, workflow, name)
+
+    def test_a_pom_guard_skipped_under_build_fails(self) -> None:
+        """A POM guard gated on 'generate' fails the check."""
         for name in (MAVEN, MERGE):
             with self.subTest(workflow=name):
                 workflow = load_workflow(name)
                 step_of(job_of(workflow, "build"), POM_GUARD)["if"] = (
-                    "inputs.sbom_enabled"
+                    "inputs.sbom_enabled && " + GENERATES
                 )
                 self.assert_check_fails(self.check_paths, workflow, name)
 
