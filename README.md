@@ -104,12 +104,13 @@ wrote during the build, for a project whose modules bind
 `cyclonedx-maven-plugin`'s `makeBom`, as odlparent's do. The SBOM then
 describes what this build resolved, with no second resolution, and the
 step runs no Maven, JDK or network request. The merge keeps one root,
-`reactor:` followed by the repository name, each module once and every
-module's dependency graph, so Grype still tells direct from transitive.
-It lists the modules that wrote a BOM: a module that wrote none, such as
-one that skips `makeBom` as undeployed, appears with its libraries
-beneath the modules that depend on it, so those libraries count as
-transitive where `generate` counts them as direct.
+`reactor:` followed by the name of the repository built (`repository`,
+or the caller's), each module once and every module's dependency graph,
+and Grype still tells direct from transitive. It lists the modules that
+wrote a BOM: a module that wrote none, such as one that skips `makeBom`
+as undeployed, appears with its libraries beneath the modules that
+depend on it, so those libraries count as transitive where `generate`
+counts them as direct.
 
 The merge walks the whole checkout, so modules a reactor names beside
 `path_prefix` count. It prunes `target`, `.git` and `src/it`, where

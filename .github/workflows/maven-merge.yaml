@@ -1607,6 +1607,7 @@ jobs:
           dependency_manager: 'maven'
           path_prefix: '.'
           untrusted_checkout: 'false'
+          merge_root_name: ${{ inputs.repository || github.repository }}
 
       # Bounded inside the SBOM budget's five-minute margin, so a hung
       # upload cannot reach the job timeout and skip the publish either:

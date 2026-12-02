@@ -1485,6 +1485,7 @@ jobs:
           dependency_manager: 'maven'
           path_prefix: '.'
           untrusted_checkout: 'false'
+          merge_root_name: ${{ inputs.repository || github.repository }}
 
       - name: 'Upload SBOM artifacts'
         id: upload-sbom

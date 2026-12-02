@@ -856,6 +856,11 @@ class SbomSourceWiring(ContractCase):
             f"{name}: '{SBOM_MERGE}' does not use merge mode",
         )
         self.assertEqual(
+            text(with_of(merge).get("merge_root_name")),
+            "${{ inputs.repository || github.repository }}",
+            f"{name}: '{SBOM_MERGE}' names the caller, not the project built",
+        )
+        self.assertEqual(
             uses_of(merge),
             uses_of(step_of(build, SBOM_STEP)),
             f"{name}: '{SBOM_MERGE}' pins another sbom-action",
