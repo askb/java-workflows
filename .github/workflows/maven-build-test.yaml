@@ -164,6 +164,17 @@ on:
         required: false
         type: boolean
         default: true
+      sbom_source:
+        description: >-
+          Where the SBOM comes from. 'generate' (default) resolves the
+          dependency graph again through sbom-action. 'build' merges
+          the target/bom.json each module's cyclonedx-maven-plugin
+          makeBom goal wrote during the build, through sbom-action's
+          merge mode; it needs a successful build and a project that
+          binds makeBom, as odlparent does.
+        required: false
+        type: string
+        default: 'generate'
 
       # --- Grype scan ---
       grype_enabled:
@@ -533,6 +544,14 @@ on:
           One line from grype-scan-action saying why the gate is or is
           not armed; empty when the scan did not run.
         value: ${{ jobs.grype.outputs.gate_reason }}
+      grype_provenance_source:
+        description: >-
+          JSON object from grype-scan-action mapping each scanned SBOM
+          to the classifier that sorted its findings into direct and
+          transitive: 'sbom-graph' when it read the document's
+          dependency graph, 'file' or 'none' otherwise; empty when the
+          scan did not run.
+        value: ${{ jobs.grype.outputs.provenance_source }}
       grype_dependencies_changed:
         description: >-
           The dependency-change verdict the Grype job received: 'true'
@@ -575,6 +594,20 @@ jobs:
               "to 64 letters, digits, '.', '_' or '-'."
             exit 1
           fi
+      # sbom_source picks which SBOM steps run, so a typo would
+      # otherwise skip both and leave the scan nothing to read.
+      - name: 'Validate sbom_source'
+        shell: bash
+        env:
+          SBOM_SOURCE: ${{ inputs.sbom_source }}
+        run: |
+          set -euo pipefail
+          case "${SBOM_SOURCE}" in
+            generate | build) ;;
+            *)
+              echo "::error::sbom_source must be 'generate' or 'build'."
+              exit 1 ;;
+          esac
       # grype-scan-action checks these inputs itself, but only once the
       # build has run. Its validate-only mode runs the same checks on
       # the same code and nothing else: no scan, no network request,
@@ -844,10 +877,12 @@ jobs:
       # fail rather than upload it. The Gradle lane fails the same way
       # on its project-selection options. Runs first: it needs no
       # checkout, so a mismatch costs nothing. Skipped with the SBOM,
-      # which is how a caller builds another POM.
+      # which is how a caller builds another POM, and under
+      # sbom_source: build, where the SBOM resolves nothing and merges
+      # the BOMs the build of that POM wrote.
       - name: 'Require the POM the SBOM resolves'
         id: pom-guard
-        if: inputs.sbom_enabled
+        if: inputs.sbom_enabled && inputs.sbom_source == 'generate'
         shell: bash
         env:
           MVN_POM_FILE: ${{ inputs.mvn_pom_file }}
@@ -881,10 +916,11 @@ jobs:
       # MAVEN_ARGS empty, for one. Fail on those rather than resolve
       # another graph. The lists were last checked against sbom-action
       # v0.8.0 and maven-build-action v0.5.6; recheck them when either
-      # pin moves.
+      # pin moves. Skipped under sbom_source: build, which resolves
+      # nothing a second time.
       - name: 'Require an environment the SBOM can reproduce'
         id: env-guard
-        if: inputs.sbom_enabled
+        if: inputs.sbom_enabled && inputs.sbom_source == 'generate'
         shell: bash
         env:
           ENV_VARS: ${{ inputs.env_vars }}
@@ -1345,7 +1381,7 @@ jobs:
       - name: 'Install Maven global settings'
         id: settings
         # yamllint disable-line rule:line-length
-        if: ${{ !cancelled() && inputs.sbom_enabled && steps.pom-guard.outcome == 'success' && steps.env-guard.outcome == 'success' }}
+        if: ${{ !cancelled() && inputs.sbom_enabled && inputs.sbom_source == 'generate' && steps.pom-guard.outcome == 'success' && steps.env-guard.outcome == 'success' }}
         shell: bash
         env:
           GLOBAL_SETTINGS: ${{ secrets.maven_global_settings }}
@@ -1393,7 +1429,7 @@ jobs:
         # require the settings step by name: without it, resolution
         # would bypass the mirrors and repositories the build used.
         # yamllint disable-line rule:line-length
-        if: ${{ !cancelled() && inputs.sbom_enabled && steps.settings.outcome == 'success' }}
+        if: ${{ !cancelled() && inputs.sbom_enabled && inputs.sbom_source == 'generate' && steps.settings.outcome == 'success' }}
         timeout-minutes: ${{ inputs.sbom_timeout_minutes }}
         # yamllint disable-line rule:line-length
         uses: lfreleng-actions/sbom-action@628d9ca5bca49b82cdb0593182d520ca3a2eb83d  # v0.8.0
@@ -1426,9 +1462,34 @@ jobs:
           SETTINGS_FILE: ${{ steps.settings.outputs.path }}
         run: rm -f -- "${SETTINGS_FILE}"
 
+      # sbom_source: build. The build already wrote a target/bom.json
+      # in each module that binds cyclonedx-maven-plugin's makeBom, as
+      # odlparent does, so merge those instead of resolving the graph
+      # again: the SBOM then describes what this build resolved. Merge
+      # mode runs no Maven, JDK or network request, so it needs none of
+      # the guards or settings above. It needs a successful build, since
+      # a failed one may stop before some modules write their BOM.
+      # path_prefix '.' takes modules a reactor names beside its own
+      # directory. The action reports in the job summary how many
+      # modules it merged and how many pom.xml directories wrote no BOM.
+      - name: 'Merge module SBOMs'
+        id: sbom-merge
+        # yamllint disable-line rule:line-length
+        if: ${{ !cancelled() && inputs.sbom_enabled && inputs.sbom_source == 'build' && steps.build.outcome == 'success' }}
+        timeout-minutes: ${{ inputs.sbom_timeout_minutes }}
+        # yamllint disable-line rule:line-length
+        uses: lfreleng-actions/sbom-action@628d9ca5bca49b82cdb0593182d520ca3a2eb83d  # v0.8.0
+        with:
+          mode: 'merge'
+          backend: 'cyclonedx'
+          dependency_manager: 'maven'
+          path_prefix: '.'
+          untrusted_checkout: 'false'
+
       - name: 'Upload SBOM artifacts'
         id: upload-sbom
-        if: ${{ !cancelled() && steps.sbom.outcome == 'success' }}
+        # yamllint disable-line rule:line-length
+        if: ${{ !cancelled() && (steps.sbom.outcome == 'success' || steps.sbom-merge.outcome == 'success') }}
         # yamllint disable-line rule:line-length
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
@@ -1444,7 +1505,10 @@ jobs:
           # a second the compatibility check would read beside it.
           overwrite: ${{ inputs.artifact_suffix != '' }}
           # Glob matches whichever SBOM formats the generator produced.
-          path: sbom-cyclonedx.*
+          # The merge writes JSON alone, so it takes that file and no
+          # stray sbom-cyclonedx.xml a build might leave beside it.
+          # yamllint disable-line rule:line-length
+          path: ${{ inputs.sbom_source == 'build' && 'sbom-cyclonedx.json' || 'sbom-cyclonedx.*' }}
           retention-days: 45
           # The Grype job reads this artifact, so a missing or misnamed
           # SBOM must surface here rather than there.
@@ -1577,6 +1641,7 @@ jobs:
     outputs:
       gate_active: ${{ steps.grype-audit.outputs.gate-active }}
       gate_reason: ${{ steps.grype-audit.outputs.gate-reason }}
+      provenance_source: ${{ steps.grype-audit.outputs.provenance-source }}
       # The verdict as the audit step receives it; see there.
       # yamllint disable-line rule:line-length
       dependencies_changed: ${{ needs.repository-metadata.result == 'success' && needs.repository-metadata.outputs.dependencies_changed || '' }}

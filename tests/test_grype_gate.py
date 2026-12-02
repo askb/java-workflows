@@ -1622,6 +1622,7 @@ class GateVerdictOutputs(ContractCase):
     OUTPUTS = (
         ("grype_gate_active", "gate_active", "gate-active"),
         ("grype_gate_reason", "gate_reason", "gate-reason"),
+        ("grype_provenance_source", "provenance_source", "provenance-source"),
     )
 
     def check_outputs(self, workflow: Workflow) -> None:
@@ -1642,7 +1643,7 @@ class GateVerdictOutputs(ContractCase):
             )
 
     def test_the_verdict_is_published(self) -> None:
-        """Each lane publishes gate_active and gate_reason."""
+        """Each lane publishes the gate verdict and provenance outputs."""
         for lane in LANES:
             with self.subTest(lane=lane):
                 self.check_outputs(load_workflow(lane))

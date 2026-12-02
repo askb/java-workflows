@@ -192,6 +192,17 @@ on:
         required: false
         type: boolean
         default: true
+      sbom_source:
+        description: >-
+          Where the SBOM comes from. 'generate' (default) resolves the
+          dependency graph again through sbom-action. 'build' merges
+          the target/bom.json each module's cyclonedx-maven-plugin
+          makeBom goal wrote during the deploy's build, through
+          sbom-action's merge mode; it needs a project that binds
+          makeBom, as odlparent does.
+        required: false
+        type: string
+        default: 'generate'
       grype_enabled:
         description: >-
           Run the Grype vulnerability scan over the SBOM (set false to
@@ -411,6 +422,20 @@ jobs:
               "to 64 letters, digits, '.', '_' or '-'."
             exit 1
           fi
+      # sbom_source picks which SBOM steps run, so a typo would
+      # otherwise skip both and leave the scan nothing to read.
+      - name: 'Validate sbom_source'
+        shell: bash
+        env:
+          SBOM_SOURCE: ${{ inputs.sbom_source }}
+        run: |
+          set -euo pipefail
+          case "${SBOM_SOURCE}" in
+            generate | build) ;;
+            *)
+              echo "::error::sbom_source must be 'generate' or 'build'."
+              exit 1 ;;
+          esac
       # grype-scan-action checks these inputs itself, but only once the
       # build has run. Its validate-only mode runs the same checks on
       # the same code and nothing else: no scan, no network request,
@@ -666,10 +691,11 @@ jobs:
       # sbom-action resolves path_prefix/pom.xml and rejects -f/--file,
       # so a build of any other POM would leave the SBOM describing a
       # different project from the one deployed. Fail rather than
-      # upload it. Skipped with the SBOM.
+      # upload it. Skipped with the SBOM, and under sbom_source: build,
+      # which merges the BOMs the build of that POM wrote.
       - name: 'Require the POM the SBOM resolves'
         id: pom-guard
-        if: inputs.sbom_enabled
+        if: inputs.sbom_enabled && inputs.sbom_source == 'generate'
         shell: bash
         env:
           MVN_POM_FILE: ${{ inputs.mvn_pom_file }}
@@ -700,7 +726,8 @@ jobs:
       # deploy step overrides its own names, and a profile activated on
       # one of them would then select different reactors for the two, so
       # some deployed module would get no seeded metadata. The parity
-      # names are refused always; the SBOM's own only when it runs.
+      # names are refused always; the SBOM's own only when it resolves,
+      # under sbom_source: generate, since the merge resolves nothing.
       #
       # Parity: maven-build-action's build step (last checked against
       # v0.5.6), MAVEN_ARGS, and the SNAPSHOT_METADATA_* inputs
@@ -712,7 +739,8 @@ jobs:
         shell: bash
         env:
           ENV_VARS: ${{ inputs.env_vars }}
-          SBOM_ENABLED: ${{ inputs.sbom_enabled }}
+          # yamllint disable-line rule:line-length
+          SBOM_RESOLVES: ${{ inputs.sbom_enabled && inputs.sbom_source == 'generate' }}
         run: |
           set -euo pipefail
           if [ -z "${ENV_VARS}" ]; then
@@ -756,7 +784,8 @@ jobs:
           parity+=' SNAPSHOT_METADATA_POM_FILE'
           parity+=' SNAPSHOT_METADATA_REPOSITORY_NAME'
           parity+=' SNAPSHOT_METADATA_RETRY_DELAY '
-          # Names the SBOM step sets itself, relevant only when it runs.
+          # Names the SBOM step sets itself, relevant only when it
+          # resolves.
           sbom=' BACKEND DEPENDENCY_MANAGER SKIPPED'
           sbom+=' SKIP_REASON SYFT_CMD PROJECT_DIR SBOM_FORMAT'
           sbom+=' SPEC_VERSION FILENAME_PREFIX OUTPUT_DIRECTORY'
@@ -780,7 +809,7 @@ jobs:
                 status=1
                 continue ;;
             esac
-            if [ "${SBOM_ENABLED}" = 'true' ]; then
+            if [ "${SBOM_RESOLVES}" = 'true' ]; then
               case "${sbom}" in
                 *" ${name} "*)
                   echo "::error::env_vars sets ${name}, which the SBOM" \
@@ -1544,7 +1573,7 @@ jobs:
       - name: 'Generate SBOM'
         id: sbom
         # yamllint disable-line rule:line-length
-        if: ${{ inputs.sbom_enabled && steps.sbom-budget.outputs.minutes != '' && steps.sbom-budget.outputs.minutes != '0' }}
+        if: ${{ inputs.sbom_enabled && inputs.sbom_source == 'generate' && steps.sbom-budget.outputs.minutes != '' && steps.sbom-budget.outputs.minutes != '0' }}
         continue-on-error: true
         timeout-minutes: ${{ fromJSON(steps.sbom-budget.outputs.minutes) }}
         # yamllint disable-line rule:line-length
@@ -1560,13 +1589,33 @@ jobs:
           maven_args: ${{ format('{0} {1} {2} {3}', inputs.mvn_profiles != '' && format('-P{0}', inputs.mvn_profiles) || '', steps.settings.outputs.arg, steps.expand.outputs.mvn_opts, steps.expand.outputs.mvn_params) }}
           untrusted_checkout: 'false'
 
+      # sbom_source: build merges the target/bom.json each module's
+      # makeBom wrote during the deploy's build, as the verify lane
+      # does, under the same budget. It runs no Maven, so it takes no
+      # options or settings.
+      - name: 'Merge module SBOMs'
+        id: sbom-merge
+        # yamllint disable-line rule:line-length
+        if: ${{ inputs.sbom_enabled && inputs.sbom_source == 'build' && steps.sbom-budget.outputs.minutes != '' && steps.sbom-budget.outputs.minutes != '0' }}
+        continue-on-error: true
+        timeout-minutes: ${{ fromJSON(steps.sbom-budget.outputs.minutes) }}
+        # yamllint disable-line rule:line-length
+        uses: lfreleng-actions/sbom-action@628d9ca5bca49b82cdb0593182d520ca3a2eb83d  # v0.8.0
+        with:
+          mode: 'merge'
+          backend: 'cyclonedx'
+          dependency_manager: 'maven'
+          path_prefix: '.'
+          untrusted_checkout: 'false'
+
       # Bounded inside the SBOM budget's five-minute margin, so a hung
       # upload cannot reach the job timeout and skip the publish either:
       # continue-on-error absorbs the step failing, not the job timing
       # out. Two minutes stay for the settings cleanup that follows.
       - name: 'Upload SBOM artifacts'
         id: upload-sbom
-        if: inputs.sbom_enabled && steps.sbom.outcome == 'success'
+        # yamllint disable-line rule:line-length
+        if: inputs.sbom_enabled && (steps.sbom.outcome == 'success' || steps.sbom-merge.outcome == 'success')
         continue-on-error: true
         timeout-minutes: 3
         # yamllint disable-line rule:line-length
@@ -1576,7 +1625,9 @@ jobs:
           # download-artifact resolves a shared name to the newest
           # upload in the run.
           name: sbom-files-maven-merge${{ inputs.artifact_suffix }}
-          path: sbom-cyclonedx.*
+          # The merge writes JSON alone; see the verify lane.
+          # yamllint disable-line rule:line-length
+          path: ${{ inputs.sbom_source == 'build' && 'sbom-cyclonedx.json' || 'sbom-cyclonedx.*' }}
           retention-days: 45
           if-no-files-found: error
 
