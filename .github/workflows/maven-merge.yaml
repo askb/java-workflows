@@ -1099,7 +1099,10 @@ jobs:
           # The deploy's mvn-opts, fallback included.
           # yamllint disable-line rule:line-length
           MVN_OPTS: ${{ inputs.mvn_opts != '' && inputs.mvn_opts || '-Dorg.slf4j.simpleLogger.log.org.apache.maven.cli.transfer.Slf4jMavenTransferListener=warn -Dmaven.repo.local=/tmp/r -Dorg.ops4j.pax.url.mvn.localRepository=/tmp/r' }}
-          MVN_PARAMS: ${{ inputs.mvn_params }}
+          # The deploy's mvn-params, so the fetch reads the same
+          # reactor under sbom_source: build too.
+          # yamllint disable-line rule:line-length
+          MVN_PARAMS: ${{ format('{0}{1}', inputs.sbom_enabled && inputs.sbom_source == 'build' && '-Dcyclonedx.skipNotDeployed=false ' || '', inputs.mvn_params) }}
         run: |
           set -euo pipefail
           expand_workspace_vars() {

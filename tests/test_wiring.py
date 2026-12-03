@@ -897,6 +897,14 @@ class SbomSourceWiring(ContractCase):
             params.index("inputs.mvn_params"),
             f"{name}: mvn_params cannot override {SKIP_NOT_DEPLOYED}",
         )
+        expand = step_with_id(build, "expand")
+        if expand is not None:
+            self.assertEqual(
+                text(expand.get("env", {}).get("MVN_PARAMS")),
+                params,
+                f"{name}: the metadata fetch reads the reactor with other"
+                " parameters than the deploy",
+            )
         merge = step_of(build, SBOM_MERGE)
         self.assertIn(
             MERGES,
