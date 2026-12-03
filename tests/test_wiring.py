@@ -7,6 +7,8 @@
   workflows, so a change to a guard shows up here; the merge lane's
   POM guard and POM location must match the verify lane's, while its
   environment guard does more and is tested on its own;
+- every lane's JDK check, run against a stub java, and its place after
+  each setup of the JDK and before the build is recorded or packed;
 - the merge lane's input validation, including the branch its
   checkouts build, and its m2repo checks, whose reject paths guard the
   publish;
@@ -74,6 +76,7 @@ from helpers import (
     TESTING,
     VALIDATE,
     ContractCase,
+    Job,
     Step,
     Verdict,
     Workflow,
@@ -126,6 +129,18 @@ READ_BUILDS = "Read each cell build"
 ASSERT_CELLS = "Assert every cell"
 JOBS_FILE = "${RUNNER_TEMP}/jobs.json"
 LATEST_CHECK = ".github/scripts/latest-attempt-check.sh"
+
+JDK_CHECK = "Require the requested JDK"
+JDK_RECHECK = "Require the requested JDK after the deploy"
+# Each JDK check: its lane, the step setting up the JDK it checks, the
+# check, and the first step that must not run on the wrong JDK.
+Placement = tuple[str, str, str, str]
+JDK_PLACEMENTS: tuple[Placement, ...] = (
+    (MERGE, "Set up Java", JDK_CHECK, "Fetch published SNAPSHOT metadata"),
+    (MERGE, "Build and deploy to the m2repo", JDK_RECHECK, M2REPO_PACK),
+    (MAVEN, "Build with Maven", JDK_CHECK, RECORD),
+    (GRADLE, "Build with Gradle", JDK_CHECK, RECORD),
+)
 
 EXPAND_PIN = "1de87fd734620335eeae65933795f226c0d8a24e"
 EXPAND_VENDORED = (
@@ -524,6 +539,265 @@ class MergeEnvironmentGuard(GuardCase):
                 self.assert_passes(
                     verdict, f"merge guard (sbom false) accepts {value}"
                 )
+
+
+def stub_java(home: Path, release: str) -> Path:
+    """Write ``home/bin/java``, reporting ``release`` as a JDK does.
+
+    It prints to stderr what ``-XshowSettings:properties -version``
+    prints there, with ``release`` as ``java.specification.version``
+    after a ``java.vm.specification.version`` the check must not read.
+    Returns the ``bin`` directory, for a test that puts it on ``PATH``.
+    """
+    bin_dir = home / "bin"
+    bin_dir.mkdir(parents=True)
+    java = bin_dir / "java"
+    java.write_text(
+        "#!/bin/sh\n"
+        "cat >&2 <<'EOF'\n"
+        "Property settings:\n"
+        "    java.home = /opt/jdk\n"
+        "    java.vm.specification.version = 99\n"
+        f"    java.specification.version = {release}\n"
+        "\n"
+        'openjdk version "0"\n'
+        "EOF\n",
+        encoding="utf-8",
+    )
+    java.chmod(0o755)
+    return bin_dir
+
+
+@needs_runner_tools
+class JdkCheck(ContractCase):
+    """Lanes: the JDK check's verdicts, run against a stub java.
+
+    actions/setup-java can end without installing anything and still
+    succeed, leaving the build on the runner image's JDK. The check
+    compares the feature release of the JVM the build tool runs on with
+    the one requested. Every lane's copy is held to the Maven verify
+    lane's below, so that copy is the one run here.
+    """
+
+    def run_check(self, requested: str, **env: str) -> Verdict:
+        """Run the Maven verify lane's check for ``requested``."""
+        script = run_of(load_workflow(MAVEN), "build", JDK_CHECK)
+        return run_script(script, {"JAVA_REQUESTED": requested, **env})
+
+    def check(self, requested: str, release: str) -> Verdict:
+        """Run the check with ``JAVA_HOME`` holding a ``release`` stub."""
+        with tempfile.TemporaryDirectory() as scratch:
+            home = Path(scratch) / "jdk"
+            stub_java(home, release)
+            return self.run_check(requested, JAVA_HOME=str(home))
+
+    def errors(self, verdict: Verdict) -> list[str]:
+        """Return each log line that starts an ``::error::`` command."""
+        return [
+            line
+            for line in verdict.log.splitlines()
+            if line.startswith("::error::")
+        ]
+
+    @unittest.expectedFailure
+    def test_accepts_the_requested_release(self) -> None:
+        """The release requested passes, however the request spells it."""
+        for requested, release in (
+            ("23", "23"),
+            ("17.0.9", "17"),
+            ("21.0.x", "21"),
+            ("8", "1.8"),
+            ("1.8", "1.8"),
+            ("17.x", "17"),
+            (" 21 ", "21"),
+        ):
+            with self.subTest(requested=requested, release=release):
+                verdict = self.check(requested, release)
+                label = f"JDK {release} for '{requested}'"
+                self.assert_passes(verdict, label)
+                self.assertFalse(verdict.warned(), f"{label} warned")
+
+    @unittest.expectedFailure
+    def test_rejects_another_release(self) -> None:
+        """JDK 25 where 23 was requested fails, naming both."""
+        verdict = self.check("23", "25")
+        self.assert_fails(verdict, "JDK 25 for '23'")
+        errors = self.errors(verdict)
+        self.assertEqual(len(errors), 1, verdict.log)
+        self.assertIn("JDK 23", errors[0])
+        self.assertIn("JDK 25", errors[0])
+
+    @unittest.expectedFailure
+    def test_warns_without_a_release_to_compare(self) -> None:
+        """A request naming no feature release warns and passes."""
+        for requested in ("latest", "temurin", "x.8"):
+            with self.subTest(requested=requested):
+                verdict = self.check(requested, "25")
+                self.assert_passes(verdict, f"JDK 25 for '{requested}'")
+                self.assertTrue(verdict.warned(), verdict.log)
+
+    @unittest.expectedFailure
+    def test_warns_on_a_range(self) -> None:
+        """A range warns and passes on a release other than its first.
+
+        setup-java installs the highest release a range allows, so
+        JDK 21 for '17 - 21' is what was asked for, not JDK 17.
+        """
+        for requested in ("17 - 21", "17 || 21", ">=17", "^17", "~17"):
+            with self.subTest(requested=requested):
+                verdict = self.check(requested, "21")
+                self.assert_passes(verdict, f"JDK 21 for '{requested}'")
+                self.assertTrue(verdict.warned(), verdict.log)
+
+    @unittest.expectedFailure
+    def test_reads_java_on_path_without_java_home(self) -> None:
+        """With ``JAVA_HOME`` empty, the java on ``PATH`` is judged."""
+        with tempfile.TemporaryDirectory() as scratch:
+            bin_dir = stub_java(Path(scratch) / "jdk", "25")
+            path = f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"
+            same = self.run_check("25", JAVA_HOME="", PATH=path)
+            other = self.run_check("23", JAVA_HOME="", PATH=path)
+        self.assert_passes(same, "JDK 25 on PATH for '25'")
+        self.assert_fails(other, "JDK 25 on PATH for '23'")
+
+    @unittest.expectedFailure
+    def test_prefers_java_home_to_path(self) -> None:
+        """``JAVA_HOME``'s java, which the build tool runs, is judged."""
+        with tempfile.TemporaryDirectory() as scratch:
+            home = Path(scratch) / "home"
+            stub_java(home, "23")
+            bin_dir = stub_java(Path(scratch) / "path", "25")
+            path = f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"
+            verdict = self.run_check("23", JAVA_HOME=str(home), PATH=path)
+        self.assert_passes(verdict, "JAVA_HOME's JDK 23 for '23'")
+
+    @unittest.expectedFailure
+    def test_fails_without_a_java(self) -> None:
+        """A ``JAVA_HOME`` holding no java fails with an error."""
+        with tempfile.TemporaryDirectory() as scratch:
+            verdict = self.run_check("23", JAVA_HOME=scratch)
+        self.assert_fails(verdict, "no java under JAVA_HOME")
+        self.assertTrue(self.errors(verdict), verdict.log)
+
+    @unittest.expectedFailure
+    def test_a_line_break_starts_no_command(self) -> None:
+        """A line break in the request starts no workflow command.
+
+        A request spanning lines is no single version, so the check
+        warns, quoting it on one line.
+        """
+        verdict = self.check("23\n::notice::injected", "25")
+        self.assert_passes(verdict, "JDK 25 for '23' and a line break")
+        self.assertTrue(verdict.warned(), verdict.log)
+        self.assertFalse(
+            any(
+                line.startswith("::notice::")
+                for line in verdict.log.splitlines()
+            ),
+            verdict.log,
+        )
+
+
+def move_after(job: Job, name: str, anchor: str) -> None:
+    """Move the step of ``job`` named ``name`` to just after ``anchor``."""
+    steps = steps_of(job)
+    step = step_of(job, name)
+    steps.remove(step)
+    steps.insert(step_index(job, anchor) + 1, step)
+
+
+class JdkCheckWiring(ContractCase):
+    """Lanes: the JDK check follows each setup of the JDK.
+
+    The merge lane checks straight after its own setup, before the
+    metadata fetch and the deploy, and again after the deploy, whose
+    maven-build-action runs setup-java a second time, before the pack.
+    Each verify lane sets up Java inside its build step, so checks
+    after it and before the toolchain record. Every copy is the Maven
+    verify lane's, name aside, and requests the JDK the step before it
+    set up.
+    """
+
+    def check_order(
+        self, path: str, workflow: Workflow, placement: Placement
+    ) -> None:
+        """Fail unless the check sits between the two steps named."""
+        _, before, name, after = placement
+        build = job_of(workflow, "build")
+        indices = [step_index(build, each) for each in (before, name, after)]
+        for each, index in zip((before, name, after), indices, strict=True):
+            self.assertNotEqual(index, -1, f"{path}: no step '{each}'")
+        self.assertTrue(
+            indices[0] < indices[1] < indices[2],
+            f"{path}: '{name}' does not sit between '{before}' and '{after}'",
+        )
+
+    def check_copy(
+        self, path: str, workflow: Workflow, placement: Placement
+    ) -> None:
+        """Fail unless the check is the verify lane's and its setup's."""
+        _, setup, name, _ = placement
+        build = job_of(workflow, "build")
+        step = copy.deepcopy(step_of(build, name))
+        self.assertEqual(
+            text(env_of(step).get("JAVA_REQUESTED")),
+            text(with_of(step_of(build, setup)).get("java-version")),
+            f"{path}: '{name}' checks another JDK than '{setup}' sets up",
+        )
+        reference = copy.deepcopy(
+            step_of(job_of(load_workflow(MAVEN), "build"), JDK_CHECK)
+        )
+        step.pop("name")
+        reference.pop("name")
+        self.assertEqual(
+            step, reference, f"{path}: '{name}' differs from {MAVEN}'s"
+        )
+
+    @unittest.expectedFailure
+    def test_every_check_follows_its_setup(self) -> None:
+        """Each check sits after its setup, before what reads the build."""
+        for placement in JDK_PLACEMENTS:
+            path = placement[0]
+            with self.subTest(workflow=path, step=placement[2]):
+                self.check_order(path, load_workflow(path), placement)
+
+    @unittest.expectedFailure
+    def test_every_check_is_the_same(self) -> None:
+        """Each copy is the verify lane's and checks its setup's JDK."""
+        for placement in JDK_PLACEMENTS:
+            path = placement[0]
+            with self.subTest(workflow=path, step=placement[2]):
+                self.check_copy(path, load_workflow(path), placement)
+
+    @unittest.expectedFailure
+    def test_a_check_moved_past_its_reader_fails(self) -> None:
+        """A check after the step it should precede fails."""
+        for placement in JDK_PLACEMENTS:
+            path, _, name, after = placement
+            with self.subTest(workflow=path, step=name):
+                workflow = load_workflow(path)
+                move_after(job_of(workflow, "build"), name, after)
+                self.assert_check_fails(
+                    self.check_order, path, workflow, placement
+                )
+
+    @unittest.expectedFailure
+    def test_a_drifted_copy_fails(self) -> None:
+        """A copy with another script, or another request, fails."""
+        workflow = load_workflow(MERGE)
+        build = job_of(workflow, "build")
+        step_of(build, JDK_RECHECK)["run"] += "\ntrue\n"
+        self.assert_check_fails(
+            self.check_copy, MERGE, workflow, JDK_PLACEMENTS[1]
+        )
+        workflow = load_workflow(GRADLE)
+        build = job_of(workflow, "build")
+        env_of(step_of(build, JDK_CHECK))["JAVA_REQUESTED"] = (
+            "${{ inputs.java_version }}"
+        )
+        self.assert_check_fails(
+            self.check_copy, GRADLE, workflow, JDK_PLACEMENTS[3]
+        )
 
 
 @needs_runner_tools
