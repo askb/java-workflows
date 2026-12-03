@@ -100,6 +100,15 @@ their own beside any `grype_dependency_patterns` the caller passes.
    cannot read a POM under another name and would report on whichever
    `pom.xml` sits beside it, so such a POM requires `java_version`, and
    the build fails early without one.
+   A step straight after the build fails the job unless the JVM the
+   build tool runs on, `JAVA_HOME`'s or else the `java` on `PATH`,
+   reports the requested feature release as `java.specification.version`
+   (`1.8` counting as 8). `actions/setup-java` can end without
+   installing the JDK and still succeed, and the build then runs on
+   the runner image's JDK. A `java_version` naming no single feature
+   release, such as a range like `17 - 21`, from which `setup-java`
+   installs the highest release, warns and skips the comparison. The
+   steps below keep their own conditions.
 3. A "Collect JUnit reports" step (id `reports`, `if: always()`) finds
    `*/target/*-reports/*.xml`, copies them under `junit-reports/`, and
    sets `found`.
@@ -181,8 +190,9 @@ descriptions state this per toolchain.
 
 The Gradle build job is identical in shape: `gradle-build-action` with
 `java-version` / `gradle-version` / `build-arguments` (default `build`),
-report discovery on `*/build/test-results/*/*.xml`, and the
-`gradle-junit-reports` artefact. `gradle-build-action` uploads test
+report discovery on `*/build/test-results/*/*.xml`, the same JDK check
+after the build, reading the JVM Gradle runs on rather than a toolchain
+the project selects, and the `gradle-junit-reports` artefact. `gradle-build-action` uploads test
 reports itself by default, so the workflow sets `artifact-upload: false`
 and manages the artefact under a stable name.
 
@@ -408,7 +418,9 @@ and the publish job writes to it.
    the runner's defaults could make `help:active-profiles` fail, or read
    the reactor differently from the deploy, on a self-hosted runner or
    with a pinned Maven. `maven-build-action` then installs the same
-   versions, so the toolchain does not change between the two.
+   versions, so the toolchain does not change between the two. The
+   verify lane's JDK check runs straight after `setup-java`, so nothing
+   is fetched or built on a JDK other than the one requested.
 5. Export `env_vars` before `fetch` reads the reactor, naming each
    variable as `maven-build-action`'s own export does: a profile can
    activate on an environment variable, and `MAVEN_OPTS` reaches every
@@ -456,7 +468,10 @@ and the publish job writes to it.
    after every caller argument and refuses a caller's own naming
    anywhere else, so no input can redirect the deploy. `run-jacoco`
    and `artifact-upload` are off: coverage belongs to the verify lane,
-   and the workflow uploads the tree itself.
+   and the workflow uploads the tree itself. `maven-build-action` runs
+   `setup-java` a second time, which can change the JDK, so the JDK
+   check runs again after the deploy: nothing built on another JDK is
+   packed for the publish.
 9. `maven-snapshot-metadata-action` in `prune` mode, removing metadata
    the deploy left unchanged, which would otherwise overwrite newer
    copies a sibling build published meanwhile. Before it removes
@@ -1187,7 +1202,8 @@ JVM settings apply: its launcher JVM is the JDK that ran the build.
 That record is the Gradle lane's only JDK evidence, because a project
 can compile and test through a Java toolchain of its own, as
 `test-gradle-project` does with Java 17. A cell whose setup or build
-failed publishes no toolchain record, since the build tool on the
+failed, or whose build ran on a JDK other than the one requested,
+publishes no toolchain record, since the build tool on the
 runner would then be the image's rather than the one asked for, and
 the check reports the record as missing. With a suffix, each per-cell
 upload sets `overwrite`, so a re-run replaces a cell's artefacts

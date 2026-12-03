@@ -599,7 +599,6 @@ class JdkCheck(ContractCase):
             if line.startswith("::error::")
         ]
 
-    @unittest.expectedFailure
     def test_accepts_the_requested_release(self) -> None:
         """The release requested passes, however the request spells it."""
         for requested, release in (
@@ -617,7 +616,6 @@ class JdkCheck(ContractCase):
                 self.assert_passes(verdict, label)
                 self.assertFalse(verdict.warned(), f"{label} warned")
 
-    @unittest.expectedFailure
     def test_rejects_another_release(self) -> None:
         """JDK 25 where 23 was requested fails, naming both."""
         verdict = self.check("23", "25")
@@ -627,7 +625,6 @@ class JdkCheck(ContractCase):
         self.assertIn("JDK 23", errors[0])
         self.assertIn("JDK 25", errors[0])
 
-    @unittest.expectedFailure
     def test_warns_without_a_release_to_compare(self) -> None:
         """A request naming no feature release warns and passes."""
         for requested in ("latest", "temurin", "x.8"):
@@ -636,7 +633,6 @@ class JdkCheck(ContractCase):
                 self.assert_passes(verdict, f"JDK 25 for '{requested}'")
                 self.assertTrue(verdict.warned(), verdict.log)
 
-    @unittest.expectedFailure
     def test_warns_on_a_range(self) -> None:
         """A range warns and passes on a release other than its first.
 
@@ -649,7 +645,6 @@ class JdkCheck(ContractCase):
                 self.assert_passes(verdict, f"JDK 21 for '{requested}'")
                 self.assertTrue(verdict.warned(), verdict.log)
 
-    @unittest.expectedFailure
     def test_reads_java_on_path_without_java_home(self) -> None:
         """With ``JAVA_HOME`` empty, the java on ``PATH`` is judged."""
         with tempfile.TemporaryDirectory() as scratch:
@@ -660,7 +655,6 @@ class JdkCheck(ContractCase):
         self.assert_passes(same, "JDK 25 on PATH for '25'")
         self.assert_fails(other, "JDK 25 on PATH for '23'")
 
-    @unittest.expectedFailure
     def test_prefers_java_home_to_path(self) -> None:
         """``JAVA_HOME``'s java, which the build tool runs, is judged."""
         with tempfile.TemporaryDirectory() as scratch:
@@ -671,7 +665,6 @@ class JdkCheck(ContractCase):
             verdict = self.run_check("23", JAVA_HOME=str(home), PATH=path)
         self.assert_passes(verdict, "JAVA_HOME's JDK 23 for '23'")
 
-    @unittest.expectedFailure
     def test_fails_without_a_java(self) -> None:
         """A ``JAVA_HOME`` holding no java fails with an error."""
         with tempfile.TemporaryDirectory() as scratch:
@@ -679,7 +672,6 @@ class JdkCheck(ContractCase):
         self.assert_fails(verdict, "no java under JAVA_HOME")
         self.assertTrue(self.errors(verdict), verdict.log)
 
-    @unittest.expectedFailure
     def test_a_line_break_starts_no_command(self) -> None:
         """A line break in the request starts no workflow command.
 
@@ -753,7 +745,6 @@ class JdkCheckWiring(ContractCase):
             step, reference, f"{path}: '{name}' differs from {MAVEN}'s"
         )
 
-    @unittest.expectedFailure
     def test_every_check_follows_its_setup(self) -> None:
         """Each check sits after its setup, before what reads the build."""
         for placement in JDK_PLACEMENTS:
@@ -761,7 +752,6 @@ class JdkCheckWiring(ContractCase):
             with self.subTest(workflow=path, step=placement[2]):
                 self.check_order(path, load_workflow(path), placement)
 
-    @unittest.expectedFailure
     def test_every_check_is_the_same(self) -> None:
         """Each copy is the verify lane's and checks its setup's JDK."""
         for placement in JDK_PLACEMENTS:
@@ -769,7 +759,6 @@ class JdkCheckWiring(ContractCase):
             with self.subTest(workflow=path, step=placement[2]):
                 self.check_copy(path, load_workflow(path), placement)
 
-    @unittest.expectedFailure
     def test_a_check_moved_past_its_reader_fails(self) -> None:
         """A check after the step it should precede fails."""
         for placement in JDK_PLACEMENTS:
@@ -781,7 +770,6 @@ class JdkCheckWiring(ContractCase):
                     self.check_order, path, workflow, placement
                 )
 
-    @unittest.expectedFailure
     def test_a_drifted_copy_fails(self) -> None:
         """A copy with another script, or another request, fails."""
         workflow = load_workflow(MERGE)
