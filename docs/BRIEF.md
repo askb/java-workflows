@@ -213,16 +213,18 @@ The Maven lanes take `sbom_source`. Under `generate`, the default,
 root sets `maven.deploy.skip` with `-Dcyclonedx.skipNotDeployed=false`.
 Under `build`, `sbom-action`'s `merge` mode replaces it, merging the
 `target/bom.json` each module's `cyclonedx-maven-plugin` `makeBom` wrote
-during the build into one document under a `reactor:` root. It runs no
-Maven, JDK or network request, so the SBOM's environment-name checks and
-the global settings stay with `generate`. The POM guard runs under both,
-but under `build` passes a `pom.xml` in a subdirectory and fails a POM
-under another name, since the merge reads BOMs only from directories
-holding a `pom.xml`. It writes `sbom-cyclonedx.json` alone, which the
-upload takes on its own, and the Grype job reads it unchanged; the lanes
-publish `grype-scan-action`'s `provenance-source` as
-`grype_provenance_source`, so a caller can see the scan read the merged
-graph. The README lists what the merge skips, prunes and fails on.
+during the build into one document under a `reactor:` root; the build
+passes `-Dcyclonedx.skipNotDeployed=false`, so a module that skips
+deploy writes one too. It runs no Maven, JDK or network request, so the
+SBOM's environment-name checks and the global settings stay with
+`generate`. The POM guard runs under both, but under `build` passes a
+`pom.xml` in a subdirectory and fails a POM under another name, since
+the merge reads BOMs only from directories holding a `pom.xml`. It
+writes `sbom-cyclonedx.json` alone, which the upload takes on its own,
+and the Grype job reads it unchanged; the lanes publish
+`grype-scan-action`'s `provenance-source` as `grype_provenance_source`,
+so a caller can see the scan read the merged graph. The README lists
+what the merge skips, prunes and fails on.
 
 Both lanes use `sbom-action`'s `cyclonedx` backend, because a Java
 build file is an input to dependency resolution rather than a product

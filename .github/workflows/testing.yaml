@@ -1186,7 +1186,7 @@ jobs:
             "reactor:${GITHUB_REPOSITORY}"
           check modules "$(jq -c '[.components[] | select(.scope == null)
             | .name] | sort' "${sbom}")" \
-            '["sbom-build-api","sbom-build-app"]'
+            '["sbom-build-api","sbom-build-app","sbom-build-shaded"]'
           check library "$(jq -r '[.components[]
             | select(.group == "org.slf4j" and .name == "slf4j-api")
             | .version] | first // ""' "${sbom}")" '2.0.17'

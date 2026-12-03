@@ -111,6 +111,7 @@ SBOM_MERGE = "Merge module SBOMs"
 SBOM_SOURCE_STEP = "Validate sbom_source"
 GENERATES = "inputs.sbom_source == 'generate'"
 MERGES = "inputs.sbom_source == 'build'"
+SKIP_NOT_DEPLOYED = "-Dcyclonedx.skipNotDeployed=false"
 SBOM_UPLOAD = "Upload SBOM artifacts"
 M2REPO_UNPACK = "Unpack the m2repo"
 M2REPO_PACK = "Pack the m2repo"
@@ -880,6 +881,21 @@ class SbomSourceWiring(ContractCase):
             text(guard.get("env", {}).get("SBOM_SOURCE")),
             "${{ inputs.sbom_source }}",
             f"{name}: '{POM_GUARD}' cannot tell the sources apart",
+        )
+        maven = step_with_id(build, "build")
+        self.assertIsNotNone(maven, f"{name}: no step with id 'build'")
+        assert maven is not None
+        params = text(with_of(maven).get("mvn-params"))
+        self.assertIn(
+            f"{MERGES} && '{SKIP_NOT_DEPLOYED} '",
+            params,
+            f"{name}: the build leaves deploy-skipped modules without a"
+            " BOM under sbom_source: build",
+        )
+        self.assertLess(
+            params.index(SKIP_NOT_DEPLOYED),
+            params.index("inputs.mvn_params"),
+            f"{name}: mvn_params cannot override {SKIP_NOT_DEPLOYED}",
         )
         merge = step_of(build, SBOM_MERGE)
         self.assertIn(

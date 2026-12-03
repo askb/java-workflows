@@ -1091,9 +1091,13 @@ jobs:
           mvn-profiles: ${{ inputs.mvn_profiles }}
           # When test failures are permitted, let Maven complete the build
           # (so artefacts and reports are produced) and defer the pass/fail
-          # verdict to the test summary's report gate.
+          # verdict to the test summary's report gate. Under sbom_source:
+          # build, have makeBom write a BOM for a module that skips
+          # deploy too, which it skips by default, so the merge finds
+          # every reactor module's; mvn_params comes after, so a caller
+          # can still override it.
           # yamllint disable-line rule:line-length
-          mvn-params: ${{ inputs.test_permit_fail && format('{0} -Dmaven.test.failure.ignore=true', inputs.mvn_params) || inputs.mvn_params }}
+          mvn-params: ${{ format('{0}{1}{2}', inputs.sbom_enabled && inputs.sbom_source == 'build' && '-Dcyclonedx.skipNotDeployed=false ' || '', inputs.mvn_params, inputs.test_permit_fail && ' -Dmaven.test.failure.ignore=true' || '') }}
           # A composite action applies an input default only when the
           # input is absent, never when it arrives empty, so each empty
           # value below falls back to the action's own default. The

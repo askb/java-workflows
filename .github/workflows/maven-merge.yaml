@@ -1198,7 +1198,11 @@ jobs:
           mvn-version: ${{ inputs.mvn_version }}
           mvn-phases: 'deploy'
           mvn-profiles: ${{ inputs.mvn_profiles }}
-          mvn-params: ${{ inputs.mvn_params }}
+          # Under sbom_source: build, as in the verify lane, have makeBom
+          # write a BOM for a module that skips deploy too; mvn_params
+          # comes after, so a caller can still override it.
+          # yamllint disable-line rule:line-length
+          mvn-params: ${{ format('{0}{1}', inputs.sbom_enabled && inputs.sbom_source == 'build' && '-Dcyclonedx.skipNotDeployed=false ' || '', inputs.mvn_params) }}
           # A composite action applies an input default only when the
           # input is absent, never when it arrives empty, so restate
           # v0.5.3's default, which the fetch above uses too.

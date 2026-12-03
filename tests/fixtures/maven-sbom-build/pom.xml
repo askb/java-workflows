@@ -8,8 +8,10 @@ Fixture for sbom_source: build in .github/workflows/testing.yaml. The
 root skips deploy, as odlparent's aggregators do, and writes no BOM.
 Its modules have no parent, so the skip stays the root's own, and
 each binds cyclonedx-maven-plugin's makeBom at package. api declares
-slf4j-api; app declares api. The lane merges the two module BOMs, and
-Grype must read the merged document's graph.
+slf4j-api; app and shaded declare api. shaded skips deploy too, so
+writes a BOM only because the lane passes
+-Dcyclonedx.skipNotDeployed=false. The lane merges the three module
+BOMs, and Grype must read the merged document's graph.
 -->
 <project xmlns="http://maven.apache.org/POM/4.0.0"
          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
@@ -28,5 +30,6 @@ Grype must read the merged document's graph.
   <modules>
     <module>api</module>
     <module>app</module>
+    <module>shaded</module>
   </modules>
 </project>

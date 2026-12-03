@@ -106,11 +106,12 @@ describes what this build resolved, with no second resolution, and the
 step runs no Maven, JDK or network request. The merge keeps one root,
 `reactor:` followed by the name of the repository built (`repository`,
 or the caller's), each module once and every module's dependency graph,
-and Grype still tells direct from transitive. It lists the modules that
-wrote a BOM: a module that wrote none, such as one that skips `makeBom`
-as undeployed, appears with its libraries beneath the modules that
-depend on it, so those libraries count as transitive where `generate`
-counts them as direct.
+and Grype still tells direct from transitive. The build passes
+`-Dcyclonedx.skipNotDeployed=false` ahead of `mvn_params`, so a module
+that skips deploy, such as a shaded jar, still writes its BOM. It lists
+the modules that wrote a BOM: a module that wrote none appears with its
+libraries beneath the modules that depend on it, so those libraries
+count as transitive where `generate` counts them as direct.
 
 The merge walks the whole checkout, so modules a reactor names beside
 `path_prefix` count. It prunes `target`, `.git` and `src/it`, where
@@ -793,10 +794,11 @@ is `false` for the unchanged case and `true` for the changed and
 auxiliary ones.
 `maven-sbom-build` runs the Maven lane under `sbom_source: build` on
 `tests/fixtures/maven-sbom-build`, a reactor whose root skips deploy
-and whose modules bind `makeBom`, and `sbom-build-check` asserts the
-merged document lists both modules once under the reactor root with
-the library they pull in and no edge to a component it does not list,
-and that the lane's `grype_provenance_source` reads `sbom-graph`.
+and whose modules bind `makeBom`, one of them skipping deploy too, and
+`sbom-build-check` asserts the merged document lists all three modules
+once under the reactor root with the library they pull in and no edge
+to a component it does not list, and that the lane's
+`grype_provenance_source` reads `sbom-graph`.
 `gate-validate-check` runs the lanes' validation step itself, at the
 lanes' pin with the lanes' defaults and a `grype_gate_when` the action
 does not know, as the lanes' job runs it, and asserts the step fails:
