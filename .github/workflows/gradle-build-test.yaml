@@ -824,6 +824,91 @@ jobs:
           # Disable the action's own upload to avoid a duplicate artefact.
           artifact-upload: 'false'
 
+      # actions/setup-java can end without installing the JDK and still
+      # succeed, and the build then runs on whatever JDK the runner
+      # image carries. Fail unless the JVM the build tool runs on,
+      # JAVA_HOME's or else the java on PATH, is the feature release
+      # requested. A request naming no single feature release, such as
+      # a range, warns and skips the comparison, rather than fail an
+      # input that worked before.
+      - name: 'Require the requested JDK'
+        shell: bash
+        env:
+          # yamllint disable-line rule:line-length
+          JAVA_REQUESTED: ${{ inputs.java_version != '' && inputs.java_version || steps.metadata.outputs.java_version || '21' }}
+        run: |
+          set -euo pipefail
+          # The feature release a version names: its leading integer,
+          # reading 1.N as N, as JDK 8 reports itself. Empty for none.
+          feature() {
+            local version="$1"
+            case "${version}" in
+              1.[0-9]*) version="${version#1.}" ;;
+            esac
+            version="${version%%[!0-9]*}"
+            if [ -n "${version}" ]; then
+              printf '%s' "$((10#${version}))"
+            fi
+          }
+          # The request as the messages show it, its line breaks
+          # replaced, so it cannot start a workflow command.
+          requested="${JAVA_REQUESTED//[$'\r\n']/ }"
+          # setup-java reads the request as a semver range and installs
+          # the highest release in it, so '17 - 21' or '17 || 21' can
+          # install one other than its leading integer. Compare a single
+          # version alone, its surrounding blanks trimmed as setup-java
+          # trims them.
+          request="${JAVA_REQUESTED#"${JAVA_REQUESTED%%[![:space:]]*}"}"
+          request="${request%"${request##*[![:space:]]}"}"
+          want=''
+          case "${request}" in
+            *[[:space:]\|\<\>=^~]*) ;;
+            *) want="$(feature "${request}")" ;;
+          esac
+          if [ -z "${want}" ]; then
+            echo "::warning::java_version '${requested}' names no single" \
+              'JDK feature release, so the JDK the build runs on is not' \
+              'checked.'
+            exit 0
+          fi
+          if [ -n "${JAVA_HOME:-}" ]; then
+            java="${JAVA_HOME}/bin/java"
+          else
+            java="$(command -v java)" || java=''
+          fi
+          if [ -z "${java}" ] || [ ! -x "${java}" ]; then
+            where='on PATH'
+            if [ -n "${JAVA_HOME:-}" ]; then
+              where="at ${java}"
+            fi
+            echo "::error::JDK ${want} was requested, but there is no" \
+              "java ${where}."
+            exit 1
+          fi
+          if ! settings="$("${java}" -XshowSettings:properties \
+            -version 2>&1)"; then
+            echo "::error::JDK ${want} was requested, but ${java}" \
+              'could not report its properties.'
+            exit 1
+          fi
+          spec=''
+          while IFS= read -r line; do
+            line="${line%$'\r'}"
+            case "${line#"${line%%[![:space:]]*}"}" in
+              'java.specification.version = '*)
+                spec="${line#*= }"
+                break ;;
+            esac
+          done <<< "${settings}"
+          found="$(feature "${spec}")"
+          if [ "${found}" != "${want}" ]; then
+            echo "::error::JDK ${want} was requested (java_version" \
+              "'${requested}'), but ${java} runs JDK ${spec:-unknown}." \
+              'actions/setup-java may have ended without installing it.'
+            exit 1
+          fi
+          echo "JDK ${spec} at ${java}, as requested ✅"
+
       # A caller running several calls in one run cannot tell from the
       # build's output which Gradle ran it, nor on which JVM: a project's
       # toolchain sets the JDK its tests run on. Record both as Gradle
@@ -831,9 +916,11 @@ jobs:
       # wrapper, or the release gradle_version provisioned. Run in the
       # project, where its own JVM settings apply. A single call, with no
       # suffix, uploads nothing more.
-      # Taken only when every step before it succeeded: after a failed
-      # setup or build it would record whatever the runner image
-      # carries, and the check would read that as the cell's toolchain.
+      # Taken only when every step before it succeeded, the JDK check
+      # included, so a setup that failed or ended without installing
+      # the JDK requested has failed the job first. After one, the
+      # record would hold whatever the runner image carries, and the
+      # check would read that as the cell's toolchain.
       - name: 'Record the toolchain'
         id: toolchain
         if: ${{ success() && inputs.artifact_suffix != '' }}

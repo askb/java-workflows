@@ -76,6 +76,14 @@ judges rather than describes: it reads nothing but the document,
 fetches its own vulnerability database, and reports its verdict as a
 status of its own.
 
+The `build` job fails after the build, naming both releases, when the
+JVM the build tool ran on (`JAVA_HOME`'s, or else the `java` on `PATH`)
+is not the Java feature release requested. `actions/setup-java` can
+end without installing the JDK and still succeed, leaving the build on
+the runner image's JDK. A `java_version` naming no single feature
+release, such as `latest` or a range like `17 - 21`, warns and skips
+the check.
+
 Both lanes use `sbom-action`'s `cyclonedx` backend, which runs the
 CycloneDX Maven or Gradle plugin over the dependency graph the build
 resolved, from the local repository or Gradle user home the build
@@ -402,7 +410,8 @@ mode by default; see [Egress allow-list](#egress-allow-list) for the
 inputs that extend what it allows.
 
 The `build` job checks out the branch head as it stands when the run
-starts, sets up the JDK and Maven the deploy uses, then:
+starts, sets up the JDK and Maven the deploy uses, failing when the JDK
+is not the feature release requested, then:
 
 1. seeds the published `maven-metadata.xml` of every reactor module
    into the `m2repo` with `maven-snapshot-metadata-action` (`fetch`),
@@ -412,7 +421,10 @@ starts, sets up the JDK and Maven the deploy uses, then:
    its fixed `m2repo` and refuses any argument that would redirect the
    deploy. It skips `clean`: the checkout starts fresh and the job
    refuses an existing `m2repo`, so `clean` has nothing to remove, and
-   a `maven-clean-plugin` fileset could delete the seeded metadata;
+   a `maven-clean-plugin` fileset could delete the seeded metadata. The
+   action sets up Java again, so the job checks the JDK a second time
+   and fails on another release before the pack below reads the
+   `m2repo`;
 3. refuses any SNAPSHOT coordinate, or metadata, that no module
    `fetch` read owns, such as a coordinate a POM-bound `deploy-file`
    writes inside the reactor's own group, whose `buildNumber` would
@@ -808,9 +820,10 @@ an `m2repo` that fails `.github/scripts/merge-check.sh` or holds jars
 another JDK built. The Gradle fixture compiles through a Java 17
 toolchain, so for Gradle the launcher JVM in the record is the proof
 of the JDK under test. A lane called without an `artifact_suffix`
-records no toolchain. A failed cell publishes no toolchain record, and
-a re-run replaces a cell's artefacts rather than adding to them. A
-cell that fails before uploading leaves an earlier attempt's
+records no toolchain. A failed cell, one that built on another JDK
+included, publishes no toolchain record, and a re-run replaces a
+cell's artefacts rather than adding to them. A cell that fails
+before uploading leaves an earlier attempt's
 artefacts behind, so both checks first read the run's jobs, with
 `actions: read` on those two jobs alone, and
 `.github/scripts/latest-attempt-check.sh` fails a cell whose build
