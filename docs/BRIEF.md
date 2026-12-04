@@ -217,14 +217,15 @@ during the build into one document under a `reactor:` root; the build
 passes `-Dcyclonedx.skipNotDeployed=false`, so a module that skips
 deploy writes one too. It runs no Maven, JDK or network request, so the
 SBOM's environment-name checks and the global settings stay with
-`generate`. The POM guard runs under both, but under `build` passes a
-`pom.xml` in a subdirectory and fails a POM under another name, since
-the merge reads BOMs only from directories holding a `pom.xml`. It
-writes `sbom-cyclonedx.json` alone, which the upload takes on its own,
-and the Grype job reads it unchanged; the lanes publish
-`grype-scan-action`'s `provenance-source` as `grype_provenance_source`,
-so a caller can see the scan read the merged graph. The README lists
-what the merge skips, prunes and fails on.
+`generate`. The merge reads its modules from the reactor POM the build
+ran and fails when a module that reactor requires wrote no BOM, so a
+partial reactor never passes as a complete SBOM. The POM guard runs
+under both, but under `build` passes any POM, since the merge reads the
+one the build ran. It writes `sbom-cyclonedx.json` alone, which the
+upload takes on its own, and the Grype job reads it unchanged; the
+lanes publish `grype-scan-action`'s `provenance-source` as
+`grype_provenance_source`, so a caller can see the scan read the
+merged graph. The README lists what the merge skips and fails on.
 
 Both lanes use `sbom-action`'s `cyclonedx` backend, because a Java
 build file is an input to dependency resolution rather than a product
@@ -302,7 +303,7 @@ that is not a JSON object. The ASCII rule closes a bypass: the action
 upper-cases with full Unicode case mapping, which maps some non-ASCII
 letters onto ASCII ones (`maven_arg` followed by U+017F exports as
 `MAVEN_ARGS`), while the guard's `ascii_upcase` leaves them. The name
-lists were last checked against `sbom-action` v0.8.0 and
+lists were last checked against `sbom-action` v0.9.0 and
 `maven-build-action` v0.5.6 and move with their pins.
 
 `sbom-action` resolves `path_prefix/pom.xml` and rejects `-f`/`--file`
@@ -312,8 +313,8 @@ any POM other than `pom.xml` and `sbom_enabled` is set under `generate`,
 the build job fails before checkout rather than describe a different
 project from the one built under the same name; the caller sets
 `path_prefix` to the POM's directory instead, or `sbom_enabled: false`.
-Under `build` it fails only a POM not named `pom.xml`, which the merge
-cannot find. A warning would still upload the wrong document for Grype
+Under `build` it passes any POM, the merge's reactor, and fails only a
+line break. A warning would still upload the wrong document for Grype
 to pass. The SBOM steps run on `!cancelled()`, so they require both
 guards to have succeeded by name rather than relying on the implicit
 `success()` gate. The Gradle lane fails closed the same way on the

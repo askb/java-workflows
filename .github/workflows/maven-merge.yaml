@@ -103,8 +103,9 @@ on:
           mvn-pom-file). Empty means pom.xml. Java detection reads the
           selected POM's directory; a POM not named pom.xml requires
           java_version. The SBOM step resolves path_prefix/pom.xml, so
-          the build job fails when this names another POM and
-          sbom_enabled is set.
+          under sbom_source: generate the build job fails when this
+          names another POM and sbom_enabled is set. Under 'build' the
+          merge reads its modules from this POM.
         required: false
         type: string
         default: ''
@@ -198,8 +199,10 @@ on:
           dependency graph again through sbom-action. 'build' merges
           the target/bom.json each module's cyclonedx-maven-plugin
           makeBom goal wrote during the deploy's build, through
-          sbom-action's merge mode; it needs a project that binds
-          makeBom, as odlparent does.
+          sbom-action's merge mode, over the modules the reactor POM
+          lists; it needs a project that binds makeBom, as odlparent
+          does, and yields no SBOM when a module it requires wrote no
+          BOM.
         required: false
         type: string
         default: 'generate'
@@ -700,8 +703,8 @@ jobs:
       # so a build of any other POM would leave the SBOM describing a
       # different project from the one deployed. Fail rather than
       # upload it. Skipped with the SBOM. Under sbom_source: build it
-      # passes a POM in a subdirectory and fails one under another
-      # name, since the merge reads BOMs only beside a pom.xml.
+      # passes any POM, since the merge reads its modules from the POM
+      # the build ran; only a line break fails.
       - name: 'Require the POM the SBOM resolves'
         id: pom-guard
         if: inputs.sbom_enabled
@@ -724,14 +727,14 @@ jobs:
           shown="${shown//$'\r'/'%0D'}"
           shown="${shown//$'\n'/'%0A'}"
           if [ "${SBOM_SOURCE}" = 'build' ]; then
-            case "${pom}" in
-              */pom.xml) exit 0 ;;
+            case "${MVN_POM_FILE}" in
+              *$'\n'* | *$'\r'*)
+                echo "::error::mvn_pom_file selects '${shown}', which" \
+                  "holds a line break, so the merge cannot read it as" \
+                  "the reactor POM."
+                exit 1 ;;
             esac
-            echo "::error::mvn_pom_file selects '${shown}', but the" \
-              "merge reads target/bom.json only from directories" \
-              "holding a pom.xml, so it would find no BOM for the" \
-              "build. Name the POM pom.xml, or set sbom_enabled: false."
-            exit 1
+            exit 0
           fi
           echo "::error::mvn_pom_file selects '${shown}', but the" \
             "SBOM step resolves path_prefix/pom.xml, so the SBOM would" \
@@ -753,7 +756,7 @@ jobs:
       # v0.5.6), MAVEN_ARGS, and the SNAPSHOT_METADATA_* inputs
       # maven-snapshot-metadata-action v0.1.0 removes from the fetch's
       # environment, which the deploy would still see. SBOM: sbom-action
-      # v0.8.0. Recheck the lists when any of those pins moves.
+      # v0.9.0. Recheck the lists when any of those pins moves.
       - name: 'Require one environment for fetch, deploy and SBOM'
         id: env-guard
         shell: bash
@@ -817,7 +820,8 @@ jobs:
           sbom+=' CARGO_NO_DEFAULT_FEATURES CARGO_TARGET CARGO_VERSION'
           sbom+=' CARGO_WORKING_DIRECTORY CYCLONEDX_CLI_VERSION'
           sbom+=' CYCLONEDX_PY_VERSION IMAGE_ARCHIVE_DIRECTORY MODE'
-          sbom+=' MERGE_ROOT_NAME PYTHON_CMD PYTHON_VERSION'
+          sbom+=' MERGE_MISSING_POLICY MERGE_POM_FILE MERGE_ROOT_NAME'
+          sbom+=' PYTHON_CMD PYTHON_VERSION'
           sbom+=' SYFT_JAVASCRIPT_INCLUDE_DEV_DEPENDENCIES '
           status=0
           while IFS= read -r name; do
@@ -1604,7 +1608,7 @@ jobs:
         continue-on-error: true
         timeout-minutes: ${{ fromJSON(steps.sbom-budget.outputs.minutes) }}
         # yamllint disable-line rule:line-length
-        uses: lfreleng-actions/sbom-action@628d9ca5bca49b82cdb0593182d520ca3a2eb83d  # v0.8.0
+        uses: lfreleng-actions/sbom-action@42d1a2cdb0730cd1fae4b4ab179425953dfc1ace  # v0.9.0
         with:
           backend: 'cyclonedx'
           dependency_manager: 'maven'
@@ -1619,7 +1623,9 @@ jobs:
       # sbom_source: build merges the target/bom.json each module's
       # makeBom wrote during the deploy's build, as the verify lane
       # does, under the same budget. It runs no Maven, so it takes no
-      # options or settings.
+      # options or settings. A module the reactor requires that wrote
+      # no BOM fails the step, so no partial SBOM is uploaded; the
+      # publish still runs, as when the generate step fails.
       - name: 'Merge module SBOMs'
         id: sbom-merge
         # yamllint disable-line rule:line-length
@@ -1627,7 +1633,7 @@ jobs:
         continue-on-error: true
         timeout-minutes: ${{ fromJSON(steps.sbom-budget.outputs.minutes) }}
         # yamllint disable-line rule:line-length
-        uses: lfreleng-actions/sbom-action@628d9ca5bca49b82cdb0593182d520ca3a2eb83d  # v0.8.0
+        uses: lfreleng-actions/sbom-action@42d1a2cdb0730cd1fae4b4ab179425953dfc1ace  # v0.9.0
         with:
           mode: 'merge'
           backend: 'cyclonedx'
@@ -1635,6 +1641,12 @@ jobs:
           path_prefix: '.'
           untrusted_checkout: 'false'
           merge_root_name: ${{ inputs.repository || github.repository }}
+          # The POM the build ran, as maven-build-action joins them:
+          # the merge takes its modules from this reactor and fails,
+          # naming each, when a module it requires wrote no BOM.
+          # yamllint disable-line rule:line-length
+          merge_pom_file: ${{ format('{0}/{1}', inputs.path_prefix, inputs.mvn_pom_file != '' && inputs.mvn_pom_file || 'pom.xml') }}
+          merge_missing_policy: 'fail'
 
       # Bounded inside the SBOM budget's five-minute margin, so a hung
       # upload cannot reach the job timeout and skip the publish either:

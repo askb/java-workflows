@@ -108,25 +108,32 @@ step runs no Maven, JDK or network request. The merge keeps one root,
 or the caller's), each module once and every module's dependency graph,
 and Grype still tells direct from transitive. The build passes
 `-Dcyclonedx.skipNotDeployed=false` ahead of `mvn_params`, so a module
-that skips deploy, such as a shaded jar, still writes its BOM. It lists
-the modules that wrote a BOM: a module that wrote none appears with its
-libraries beneath the modules that depend on it, so those libraries
-count as transitive where `generate` counts them as direct.
+that skips deploy, such as a shaded jar, still writes its BOM.
 
-The merge walks the whole checkout, so modules a reactor names beside
-`path_prefix` count. It prunes `target`, `.git` and `src/it`, where
-`maven-invoker-plugin` runs its projects in place; warns on and skips a
-BOM the repository tracks or a symbolic link, since the build did not
-write it; and fails, naming the file, on a BOM it cannot read as a
-module's CycloneDX document, or when no module wrote one. The job
-summary counts the modules it merged and the `pom.xml` directories that
+The merge takes its modules from the reactor the build ran,
+`path_prefix/mvn_pom_file` (`pom.xml` by default), following its
+`<modules>` or Maven 4 `<subprojects>` as Maven does; `path_prefix`
+`.` lets that reactor name modules beside its own directory. Nothing
+outside the reactor counts, so a `maven-invoker-plugin` project under
+`src/it` yields no module, while a module the reactor lists there
+merges like any other. Every module the reactor builds must leave a
+BOM: the merge fails, naming each module that wrote none, rather than
+publish a partial SBOM as complete. Modules a `<profile>` lists and the
+reactor does not, and `pom`-packaged modules that neither declare nor
+inherit a dependency, are optional. A build narrowing the reactor with `-pl`
+leaves the modules it skipped without BOMs, so it fails under `build`.
+The merge warns on and skips a BOM the repository tracks or a symbolic
+link, since the build did not write it, and fails, naming the file, on
+a BOM it cannot read as a module's CycloneDX document or a POM it
+cannot parse. `sbom-action`'s README describes discovery in full. The
+job summary counts the modules it merged and the reactor modules that
 wrote no BOM. In the verify lane the merge needs a successful build,
-since a failed one may stop before some modules write theirs. Under
-`build` the upload takes `sbom-cyclonedx.json` alone, and the
+since a failed one may stop before some modules write theirs; in the
+merge lane a failed merge uploads no SBOM and the publish goes ahead.
+Under `build` the upload takes `sbom-cyclonedx.json` alone, and the
 environment guard's checks for the SBOM step do not apply, since the
-merge runs no Maven of its own. The POM guard below passes a `pom.xml`
-in a subdirectory, and fails a POM under another name, since the merge
-reads BOMs from directories holding a `pom.xml` and no others. An
+merge runs no Maven of its own. The POM guard below passes any POM
+under `build`, since the merge reads the one the build ran. An
 `sbom_source` other than these two fails the input check before the
 build.
 

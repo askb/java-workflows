@@ -224,22 +224,12 @@ class SbomPomGuard(GuardCase):
                 )
                 self.assert_fails(verdict, f"POM guard rejects '{pom}'")
 
-    def test_merge_accepts_a_pom_in_a_subdirectory(self) -> None:
-        """Under 'build' a pom.xml anywhere passes: the merge finds it."""
-        for pom in ("core/pom.xml", "./a/b/pom.xml"):
+    def test_merge_accepts_any_pom(self) -> None:
+        """Under 'build' any POM passes: the merge reads it as its reactor."""
+        for pom in ("core/pom.xml", "./a/b/pom.xml", "build-pom.xml"):
             with self.subTest(pom=pom):
                 verdict = self.run_guard(MVN_POM_FILE=pom, SBOM_SOURCE="build")
                 self.assert_passes(verdict, f"POM guard accepts '{pom}'")
-
-    def test_merge_rejects_another_name(self) -> None:
-        """Under 'build' a POM not named pom.xml fails.
-
-        The merge reads BOMs only from directories holding a pom.xml.
-        """
-        for pom in ("build.xml", "core/build-pom.xml", "pom.xml/"):
-            with self.subTest(pom=pom):
-                verdict = self.run_guard(MVN_POM_FILE=pom, SBOM_SOURCE="build")
-                self.assert_fails(verdict, f"POM guard rejects '{pom}'")
 
     def test_rejects_a_line_break(self) -> None:
         """A line break fails without starting a workflow command."""
@@ -305,6 +295,8 @@ class SbomEnvironmentGuard(GuardCase):
             '{"PYTHON_CMD": "x"}',
             '{"Image_Archive_Directory": "x"}',
             '{"merge_root_name": "x"}',
+            '{"merge_pom_file": "x"}',
+            '{"MERGE_MISSING_POLICY": "warn"}',
         ):
             with self.subTest(value=value):
                 verdict = self.run_guard(ENV_VARS=value)
@@ -920,6 +912,17 @@ class SbomSourceWiring(ContractCase):
             text(with_of(merge).get("merge_root_name")),
             "${{ inputs.repository || github.repository }}",
             f"{name}: '{SBOM_MERGE}' names the caller, not the project built",
+        )
+        self.assertEqual(
+            text(with_of(merge).get("merge_pom_file")),
+            "${{ format('{0}/{1}', inputs.path_prefix, inputs.mvn_pom_file"
+            " != '' && inputs.mvn_pom_file || 'pom.xml') }}",
+            f"{name}: '{SBOM_MERGE}' reads another reactor than the build",
+        )
+        self.assertEqual(
+            text(with_of(merge).get("merge_missing_policy")),
+            "fail",
+            f"{name}: '{SBOM_MERGE}' passes a partial reactor",
         )
         self.assertEqual(
             uses_of(merge),
