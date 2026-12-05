@@ -704,16 +704,42 @@ jobs:
       # different project from the one deployed. Fail rather than
       # upload it. Skipped with the SBOM. Under sbom_source: build it
       # passes any POM, since the merge reads its modules from the POM
-      # the build ran; only a line break fails.
+      # the build ran, and hands the merge that POM relative to the
+      # workspace; a line break or a POM outside the workspace fails.
       - name: 'Require the POM the SBOM resolves'
         id: pom-guard
         if: inputs.sbom_enabled
         shell: bash
         env:
+          PATH_PREFIX: ${{ inputs.path_prefix }}
           MVN_POM_FILE: ${{ inputs.mvn_pom_file }}
           SBOM_SOURCE: ${{ inputs.sbom_source }}
         run: |
           set -euo pipefail
+          if [ "${SBOM_SOURCE}" = 'build' ]; then
+            case "${PATH_PREFIX}${MVN_POM_FILE}" in
+              *$'\n'* | *$'\r'*)
+                echo '::error::path_prefix and mvn_pom_file may not hold' \
+                  'a line break, since the merge reads them as the' \
+                  'reactor POM.'
+                exit 1 ;;
+            esac
+            reactor="${PATH_PREFIX}/${MVN_POM_FILE:-pom.xml}"
+            case "${reactor}" in
+              "${GITHUB_WORKSPACE}"/*)
+                reactor="${reactor#"${GITHUB_WORKSPACE}"/}"
+                while [ "${reactor#/}" != "${reactor}" ]; do
+                  reactor="${reactor#/}"
+                done ;;
+              /*)
+                echo '::error::path_prefix and mvn_pom_file select a POM' \
+                  'outside the workspace, where the merge cannot read' \
+                  'the reactor.'
+                exit 1 ;;
+            esac
+            echo "merge_pom_file=${reactor}" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
           pom="${MVN_POM_FILE}"
           while [ "${pom#./}" != "${pom}" ]; do
             pom="${pom#./}"
@@ -726,16 +752,6 @@ jobs:
           shown="${MVN_POM_FILE//'%'/'%25'}"
           shown="${shown//$'\r'/'%0D'}"
           shown="${shown//$'\n'/'%0A'}"
-          if [ "${SBOM_SOURCE}" = 'build' ]; then
-            case "${MVN_POM_FILE}" in
-              *$'\n'* | *$'\r'*)
-                echo "::error::mvn_pom_file selects '${shown}', which" \
-                  "holds a line break, so the merge cannot read it as" \
-                  "the reactor POM."
-                exit 1 ;;
-            esac
-            exit 0
-          fi
           echo "::error::mvn_pom_file selects '${shown}', but the" \
             "SBOM step resolves path_prefix/pom.xml, so the SBOM would" \
             "not describe the build. Set path_prefix to the directory" \
@@ -1641,11 +1657,10 @@ jobs:
           path_prefix: '.'
           untrusted_checkout: 'false'
           merge_root_name: ${{ inputs.repository || github.repository }}
-          # The POM the build ran, as maven-build-action joins them:
-          # the merge takes its modules from this reactor and fails,
-          # naming each, when a module it requires wrote no BOM.
-          # yamllint disable-line rule:line-length
-          merge_pom_file: ${{ format('{0}/{1}', inputs.path_prefix, inputs.mvn_pom_file != '' && inputs.mvn_pom_file || 'pom.xml') }}
+          # The POM the build ran, relative to the workspace: the merge
+          # takes its modules from this reactor and fails, naming each,
+          # when a module it requires wrote no BOM.
+          merge_pom_file: ${{ steps.pom-guard.outputs.merge_pom_file }}
           merge_missing_policy: 'fail'
 
       # Bounded inside the SBOM budget's five-minute margin, so a hung

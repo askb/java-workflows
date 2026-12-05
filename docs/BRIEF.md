@@ -313,8 +313,9 @@ any POM other than `pom.xml` and `sbom_enabled` is set under `generate`,
 the build job fails before checkout rather than describe a different
 project from the one built under the same name; the caller sets
 `path_prefix` to the POM's directory instead, or `sbom_enabled: false`.
-Under `build` it passes any POM, the merge's reactor, and fails only a
-line break. A warning would still upload the wrong document for Grype
+Under `build` it passes any POM, the merge's reactor, relative to the
+workspace, and fails a line break or a POM outside the workspace, since
+the merge refuses an absolute path. A warning would still upload the wrong document for Grype
 to pass. The SBOM steps run on `!cancelled()`, so they require both
 guards to have succeeded by name rather than relying on the implicit
 `success()` gate. The Gradle lane fails closed the same way on the

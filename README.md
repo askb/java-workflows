@@ -133,7 +133,9 @@ merge lane a failed merge uploads no SBOM and the publish goes ahead.
 Under `build` the upload takes `sbom-cyclonedx.json` alone, and the
 environment guard's checks for the SBOM step do not apply, since the
 merge runs no Maven of its own. The POM guard below passes any POM
-under `build`, since the merge reads the one the build ran. An
+under `build`, since the merge reads the one the build ran, and hands
+it to the merge relative to the workspace; it fails a POM outside the
+workspace, such as one an absolute `path_prefix` names elsewhere. An
 `sbom_source` other than these two fails the input check before the
 build.
 

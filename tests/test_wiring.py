@@ -167,6 +167,7 @@ CLOSE = " }}"
 ZIZMOR_CONFIG = ".github/zizmor.yml"
 PLACEHOLDER = re.compile(r"@0{40}$")
 
+WORKSPACE = "/home/runner/work/repo/repo"
 SELF = "example-org/example-repo"
 VERSION = "org/example/core/1.0.0-SNAPSHOT"
 SNAPSHOT_JAR = f"{VERSION}/core-1.0.0-20260101.000000-1.jar"
@@ -202,6 +203,12 @@ class SbomPomGuard(GuardCase):
 
     step = POM_GUARD
 
+    def run_guard(self, cwd: Path | None = None, **env: str) -> Verdict:
+        """Run the guard with the lane's default path_prefix."""
+        return super().run_guard(
+            cwd, **{"PATH_PREFIX": ".", "GITHUB_WORKSPACE": WORKSPACE, **env}
+        )
+
     def test_accepts_the_root_pom(self) -> None:
         """The default and each spelling of the root POM pass either source."""
         for source in ("generate", "build"):
@@ -224,19 +231,49 @@ class SbomPomGuard(GuardCase):
                 )
                 self.assert_fails(verdict, f"POM guard rejects '{pom}'")
 
-    def test_merge_accepts_any_pom(self) -> None:
-        """Under 'build' any POM passes: the merge reads it as its reactor."""
-        for pom in ("core/pom.xml", "./a/b/pom.xml", "build-pom.xml"):
-            with self.subTest(pom=pom):
-                verdict = self.run_guard(MVN_POM_FILE=pom, SBOM_SOURCE="build")
+    def test_merge_reads_the_pom_the_build_runs(self) -> None:
+        """Under 'build' any POM passes, handed on relative to the workspace.
+
+        It joins path_prefix and mvn_pom_file as maven-build-action does,
+        and drops the workspace from an absolute path_prefix, which the
+        merge would refuse.
+        """
+        for prefix, pom, expected in (
+            (".", "", "./pom.xml"),
+            (".", "core/pom.xml", "./core/pom.xml"),
+            ("reactor", "build-pom.xml", "reactor/build-pom.xml"),
+            (WORKSPACE, "", "pom.xml"),
+            (f"{WORKSPACE}/", "core/pom.xml", "core/pom.xml"),
+            (f"{WORKSPACE}/reactor", "pom.xml", "reactor/pom.xml"),
+        ):
+            with self.subTest(prefix=prefix, pom=pom):
+                verdict = self.run_guard(
+                    PATH_PREFIX=prefix, MVN_POM_FILE=pom, SBOM_SOURCE="build"
+                )
                 self.assert_passes(verdict, f"POM guard accepts '{pom}'")
+                self.assertEqual(verdict.value("merge_pom_file"), expected)
+
+    def test_merge_rejects_a_pom_outside_the_workspace(self) -> None:
+        """Under 'build' an absolute POM outside the workspace fails."""
+        for prefix in ("/elsewhere", f"{WORKSPACE}-other", ""):
+            with self.subTest(prefix=prefix):
+                verdict = self.run_guard(
+                    PATH_PREFIX=prefix, MVN_POM_FILE="", SBOM_SOURCE="build"
+                )
+                self.assert_fails(verdict, f"POM guard rejects '{prefix}'")
+                self.assertEqual(verdict.output, "")
 
     def test_rejects_a_line_break(self) -> None:
         """A line break fails without starting a workflow command."""
-        for source in ("generate", "build"):
-            with self.subTest(source=source):
+        for source, name in (
+            ("generate", "MVN_POM_FILE"),
+            ("build", "MVN_POM_FILE"),
+            ("build", "PATH_PREFIX"),
+        ):
+            with self.subTest(source=source, name=name):
                 verdict = self.run_guard(
-                    MVN_POM_FILE="x\n::warning::injected", SBOM_SOURCE=source
+                    None,
+                    **{name: "x\n::warning::injected", "SBOM_SOURCE": source},
                 )
                 self.assert_fails(verdict, "POM guard rejects a line break")
                 self.assertFalse(
@@ -915,8 +952,7 @@ class SbomSourceWiring(ContractCase):
         )
         self.assertEqual(
             text(with_of(merge).get("merge_pom_file")),
-            "${{ format('{0}/{1}', inputs.path_prefix, inputs.mvn_pom_file"
-            " != '' && inputs.mvn_pom_file || 'pom.xml') }}",
+            "${{ steps.pom-guard.outputs.merge_pom_file }}",
             f"{name}: '{SBOM_MERGE}' reads another reactor than the build",
         )
         self.assertEqual(
