@@ -239,12 +239,15 @@ class SbomPomGuard(GuardCase):
         merge would refuse.
         """
         for prefix, pom, expected in (
-            (".", "", "./pom.xml"),
-            (".", "core/pom.xml", "./core/pom.xml"),
+            (".", "", "pom.xml"),
+            (".", "./core//pom.xml", "core/pom.xml"),
             ("reactor", "build-pom.xml", "reactor/build-pom.xml"),
+            ("reactor/..", "", "pom.xml"),
+            ("a/../b", "../c/pom.xml", "c/pom.xml"),
             (WORKSPACE, "", "pom.xml"),
             (f"{WORKSPACE}/", "core/pom.xml", "core/pom.xml"),
             (f"{WORKSPACE}/reactor", "pom.xml", "reactor/pom.xml"),
+            (f"{WORKSPACE}/../repo", "pom.xml", "pom.xml"),
         ):
             with self.subTest(prefix=prefix, pom=pom):
                 verdict = self.run_guard(
@@ -254,11 +257,21 @@ class SbomPomGuard(GuardCase):
                 self.assertEqual(verdict.value("merge_pom_file"), expected)
 
     def test_merge_rejects_a_pom_outside_the_workspace(self) -> None:
-        """Under 'build' an absolute POM outside the workspace fails."""
-        for prefix in ("/elsewhere", f"{WORKSPACE}-other", ""):
-            with self.subTest(prefix=prefix):
+        """Under 'build' a POM that resolves outside the workspace fails."""
+        for prefix, pom in (
+            ("/elsewhere", ""),
+            (f"{WORKSPACE}-other", ""),
+            ("", ""),
+            ("../outside", ""),
+            (".", "../pom.xml"),
+            ("a", "../../pom.xml"),
+            (f"{WORKSPACE}/../outside", ""),
+            (WORKSPACE, "/.."),
+            (".", "."),
+        ):
+            with self.subTest(prefix=prefix, pom=pom):
                 verdict = self.run_guard(
-                    PATH_PREFIX=prefix, MVN_POM_FILE="", SBOM_SOURCE="build"
+                    PATH_PREFIX=prefix, MVN_POM_FILE=pom, SBOM_SOURCE="build"
                 )
                 self.assert_fails(verdict, f"POM guard rejects '{prefix}'")
                 self.assertEqual(verdict.output, "")

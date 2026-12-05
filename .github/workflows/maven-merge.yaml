@@ -725,18 +725,39 @@ jobs:
                 exit 1 ;;
             esac
             reactor="${PATH_PREFIX}/${MVN_POM_FILE:-pom.xml}"
+            base=''
             case "${reactor}" in
-              "${GITHUB_WORKSPACE}"/*)
-                reactor="${reactor#"${GITHUB_WORKSPACE}"/}"
-                while [ "${reactor#/}" != "${reactor}" ]; do
-                  reactor="${reactor#/}"
-                done ;;
-              /*)
-                echo '::error::path_prefix and mvn_pom_file select a POM' \
-                  'outside the workspace, where the merge cannot read' \
-                  'the reactor.'
-                exit 1 ;;
+              /*) base="${GITHUB_WORKSPACE:-/}" ;;
             esac
+            # Resolve . and .. as text, since nothing is checked out.
+            parts=()
+            escaped=false
+            IFS='/' read -r -a segments <<< "${reactor}"
+            for segment in "${segments[@]}"; do
+              case "${segment}" in
+                '' | '.') ;;
+                '..')
+                  if [ "${#parts[@]}" -eq 0 ]; then
+                    escaped=true
+                    break
+                  fi
+                  unset 'parts[-1]' ;;
+                *) parts+=("${segment}") ;;
+              esac
+            done
+            printf -v reactor '%s/' "${parts[@]}"
+            reactor="${reactor%/}"
+            if [ -n "${base}" ]; then
+              case "/${reactor}" in
+                "${base}"/?*) reactor="${reactor#"${base#/}"/}" ;;
+                *) escaped=true ;;
+              esac
+            fi
+            if "${escaped}" || [ -z "${reactor}" ]; then
+              echo '::error::path_prefix and mvn_pom_file select no POM' \
+                'inside the workspace, where the merge reads the reactor.'
+              exit 1
+            fi
             echo "merge_pom_file=${reactor}" >> "${GITHUB_OUTPUT}"
             exit 0
           fi
