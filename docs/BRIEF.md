@@ -313,9 +313,12 @@ any POM other than `pom.xml` and `sbom_enabled` is set under `generate`,
 the build job fails before checkout rather than describe a different
 project from the one built under the same name; the caller sets
 `path_prefix` to the POM's directory instead, or `sbom_enabled: false`.
-Under `build` it passes any POM, the merge's reactor, relative to the
-workspace, and fails a line break or a POM outside the workspace, since
-the merge refuses an absolute path. A warning would still upload the wrong document for Grype
+Under `build` it passes any POM but one holding a line break. Once the
+checkout is there, a second step resolves the merge's reactor POM on
+disk, following symlinks and `..` as Maven does, and hands it on
+relative to the workspace, since the merge refuses an absolute path; a
+POM that is missing or resolves outside the workspace fails before the
+build. A warning would still upload the wrong document for Grype
 to pass. The SBOM steps run on `!cancelled()`, so they require both
 guards to have succeeded by name rather than relying on the implicit
 `success()` gate. The Gradle lane fails closed the same way on the
@@ -436,6 +439,8 @@ and the publish job writes to it.
    newest head, and the head may have moved past the merge that
    triggered the run.
 3. `build-metadata-action`, for the Java version, as in the verify lane.
+   Under `sbom_source: build` the verify lane's reactor POM resolver,
+   copied verbatim, then hands the merge the POM the deploy reads.
 4. Set up the JDK and Maven explicitly, with the versions the build
    resolves (`java_version`, `mvn_version`) and the same installers and
    pins `maven-build-action` uses. `fetch` runs Maven before

@@ -694,18 +694,19 @@ jobs:
         shell: bash
         run: echo "epoch=$(date +%s)" >> "${GITHUB_OUTPUT}"
 
-      # The POM guard and the POM locator below are the verify lane's
-      # steps verbatim; .github/scripts/wiring-check.sh tests them there
-      # and fails when these copies drift. The environment guard extends
-      # the verify lane's and is tested on its own.
+      # The POM guard, the POM locator and the reactor POM resolver
+      # below are the verify lane's steps verbatim;
+      # .github/scripts/wiring-check.sh tests them there and fails when
+      # these copies drift. The environment guard extends the verify
+      # lane's and is tested on its own.
       #
       # sbom-action resolves path_prefix/pom.xml and rejects -f/--file,
       # so a build of any other POM would leave the SBOM describing a
       # different project from the one deployed. Fail rather than
       # upload it. Skipped with the SBOM. Under sbom_source: build it
-      # passes any POM, since the merge reads its modules from the POM
-      # the build ran, and hands the merge that POM relative to the
-      # workspace; a line break or a POM outside the workspace fails.
+      # passes any POM but one holding a line break, since the merge
+      # reads its modules from the POM the build ran; 'Resolve the
+      # reactor POM for the merge' finds it once the checkout is there.
       - name: 'Require the POM the SBOM resolves'
         id: pom-guard
         if: inputs.sbom_enabled
@@ -724,41 +725,6 @@ jobs:
                   'reactor POM.'
                 exit 1 ;;
             esac
-            reactor="${PATH_PREFIX}/${MVN_POM_FILE:-pom.xml}"
-            base=''
-            case "${reactor}" in
-              /*) base="${GITHUB_WORKSPACE:-/}" ;;
-            esac
-            # Resolve . and .. as text, since nothing is checked out.
-            parts=()
-            escaped=false
-            IFS='/' read -r -a segments <<< "${reactor}"
-            for segment in "${segments[@]}"; do
-              case "${segment}" in
-                '' | '.') ;;
-                '..')
-                  if [ "${#parts[@]}" -eq 0 ]; then
-                    escaped=true
-                    break
-                  fi
-                  unset 'parts[-1]' ;;
-                *) parts+=("${segment}") ;;
-              esac
-            done
-            printf -v reactor '%s/' "${parts[@]}"
-            reactor="${reactor%/}"
-            if [ -n "${base}" ]; then
-              case "/${reactor}" in
-                "${base}"/?*) reactor="${reactor#"${base#/}"/}" ;;
-                *) escaped=true ;;
-              esac
-            fi
-            if "${escaped}" || [ -z "${reactor}" ]; then
-              echo '::error::path_prefix and mvn_pom_file select no POM' \
-                'inside the workspace, where the merge reads the reactor.'
-              exit 1
-            fi
-            echo "merge_pom_file=${reactor}" >> "${GITHUB_OUTPUT}"
             exit 0
           fi
           pom="${MVN_POM_FILE}"
@@ -935,6 +901,40 @@ jobs:
             metadata_path="${PATH_PREFIX}/${dir}"
           fi
           printf 'metadata_path=%s\n' "${metadata_path}" >> "${GITHUB_OUTPUT}"
+
+      # Under sbom_source: build the merge reads its modules from the
+      # POM the build runs, which maven-build-action reaches as
+      # path_prefix/mvn_pom_file. Resolve that path on disk once the
+      # checkout is there, so a symlink or .. leads the merge where it
+      # leads Maven, and hand it on relative to the workspace, since the
+      # merge refuses an absolute one. A POM that is missing or resolves
+      # outside the workspace fails before anything is built.
+      - name: 'Resolve the reactor POM for the merge'
+        id: merge-pom
+        if: inputs.sbom_enabled && inputs.sbom_source == 'build'
+        shell: bash
+        env:
+          PATH_PREFIX: ${{ inputs.path_prefix }}
+          MVN_POM_FILE: ${{ inputs.mvn_pom_file }}
+        run: |
+          set -euo pipefail
+          workspace="$(realpath -- "${GITHUB_WORKSPACE}")"
+          pom="${PATH_PREFIX}/${MVN_POM_FILE:-pom.xml}"
+          if ! reactor="$(realpath -- "${pom}" 2>/dev/null)"; then
+            reactor=''
+          fi
+          case "${reactor}" in
+            *$'\n'* | *$'\r'*) reactor='' ;;
+            "${workspace}"/?*) ;;
+            *) reactor='' ;;
+          esac
+          if [ -z "${reactor}" ] || [ ! -f "${reactor}" ]; then
+            echo '::error::path_prefix and mvn_pom_file select no POM' \
+              'inside the workspace, where the merge reads the reactor.'
+            exit 1
+          fi
+          printf 'merge_pom_file=%s\n' "${reactor#"${workspace}"/}" \
+            >> "${GITHUB_OUTPUT}"
 
       - name: 'Detect build metadata'
         id: metadata
@@ -1681,7 +1681,7 @@ jobs:
           # The POM the build ran, relative to the workspace: the merge
           # takes its modules from this reactor and fails, naming each,
           # when a module it requires wrote no BOM.
-          merge_pom_file: ${{ steps.pom-guard.outputs.merge_pom_file }}
+          merge_pom_file: ${{ steps.merge-pom.outputs.merge_pom_file }}
           merge_missing_policy: 'fail'
 
       # Bounded inside the SBOM budget's five-minute margin, so a hung

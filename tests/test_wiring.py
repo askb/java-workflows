@@ -5,8 +5,9 @@
 
 - the guard steps' accept and reject paths, run as extracted from the
   workflows, so a change to a guard shows up here; the merge lane's
-  POM guard and POM location must match the verify lane's, while its
-  environment guard does more and is tested on its own;
+  POM guard, POM location and reactor POM resolver must match the
+  verify lane's, while its environment guard does more and is tested
+  on its own;
 - every lane's JDK check, run against a stub java, and its place after
   each setup of the JDK and before the build is recorded or packed;
 - the merge lane's input validation, including the branch its
@@ -108,6 +109,7 @@ LANES = (MAVEN, GRADLE, MERGE)
 
 SBOM_STEP = "Generate SBOM"
 SBOM_MERGE = "Merge module SBOMs"
+MERGE_POM = "Resolve the reactor POM for the merge"
 SBOM_SOURCE_STEP = "Validate sbom_source"
 GENERATES = "inputs.sbom_source == 'generate'"
 MERGES = "inputs.sbom_source == 'build'"
@@ -205,9 +207,7 @@ class SbomPomGuard(GuardCase):
 
     def run_guard(self, cwd: Path | None = None, **env: str) -> Verdict:
         """Run the guard with the lane's default path_prefix."""
-        return super().run_guard(
-            cwd, **{"PATH_PREFIX": ".", "GITHUB_WORKSPACE": WORKSPACE, **env}
-        )
+        return super().run_guard(cwd, **{"PATH_PREFIX": ".", **env})
 
     def test_accepts_the_root_pom(self) -> None:
         """The default and each spelling of the root POM pass either source."""
@@ -231,49 +231,19 @@ class SbomPomGuard(GuardCase):
                 )
                 self.assert_fails(verdict, f"POM guard rejects '{pom}'")
 
-    def test_merge_reads_the_pom_the_build_runs(self) -> None:
-        """Under 'build' any POM passes, handed on relative to the workspace.
-
-        It joins path_prefix and mvn_pom_file as maven-build-action does,
-        and drops the workspace from an absolute path_prefix, which the
-        merge would refuse.
-        """
-        for prefix, pom, expected in (
-            (".", "", "pom.xml"),
-            (".", "./core//pom.xml", "core/pom.xml"),
-            ("reactor", "build-pom.xml", "reactor/build-pom.xml"),
-            ("reactor/..", "", "pom.xml"),
-            ("a/../b", "../c/pom.xml", "c/pom.xml"),
-            (WORKSPACE, "", "pom.xml"),
-            (f"{WORKSPACE}/", "core/pom.xml", "core/pom.xml"),
-            (f"{WORKSPACE}/reactor", "pom.xml", "reactor/pom.xml"),
-            (f"{WORKSPACE}/../repo", "pom.xml", "pom.xml"),
+    def test_build_passes_any_pom(self) -> None:
+        """Under 'build' any POM passes, for the resolver to judge."""
+        for prefix, pom in (
+            (".", "core/pom.xml"),
+            ("reactor", "build-pom.xml"),
+            ("../outside", ""),
+            (WORKSPACE, ""),
         ):
             with self.subTest(prefix=prefix, pom=pom):
                 verdict = self.run_guard(
                     PATH_PREFIX=prefix, MVN_POM_FILE=pom, SBOM_SOURCE="build"
                 )
                 self.assert_passes(verdict, f"POM guard accepts '{pom}'")
-                self.assertEqual(verdict.value("merge_pom_file"), expected)
-
-    def test_merge_rejects_a_pom_outside_the_workspace(self) -> None:
-        """Under 'build' a POM that resolves outside the workspace fails."""
-        for prefix, pom in (
-            ("/elsewhere", ""),
-            (f"{WORKSPACE}-other", ""),
-            ("", ""),
-            ("../outside", ""),
-            (".", "../pom.xml"),
-            ("a", "../../pom.xml"),
-            (f"{WORKSPACE}/../outside", ""),
-            (WORKSPACE, "/.."),
-            (".", "."),
-        ):
-            with self.subTest(prefix=prefix, pom=pom):
-                verdict = self.run_guard(
-                    PATH_PREFIX=prefix, MVN_POM_FILE=pom, SBOM_SOURCE="build"
-                )
-                self.assert_fails(verdict, f"POM guard rejects '{prefix}'")
                 self.assertEqual(verdict.output, "")
 
     def test_rejects_a_line_break(self) -> None:
@@ -293,6 +263,78 @@ class SbomPomGuard(GuardCase):
                     verdict.warned(),
                     "POM guard let a line break start a workflow command",
                 )
+
+
+@needs_runner_tools
+class ReactorPomResolution(GuardCase):
+    """Build job: the reactor POM the merge reads, resolved on disk."""
+
+    step = MERGE_POM
+
+    def resolve(self, prefix: str, pom: str) -> Verdict:
+        """Run the step in a checkout holding symlinks and a sibling."""
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            workspace = root / "repo"
+            for directory in ("core", "real/child", "nopom"):
+                (workspace / directory).mkdir(parents=True)
+            (root / "outside").mkdir()
+            for path in (
+                "pom.xml",
+                "core/pom.xml",
+                "real/pom.xml",
+                "build-pom.xml",
+                "../outside/pom.xml",
+            ):
+                (workspace / path).write_text("<project/>", encoding="utf-8")
+            (workspace / "link").symlink_to("real/child")
+            (workspace / "out").symlink_to("../outside")
+            return self.run_guard(
+                workspace,
+                PATH_PREFIX=prefix.replace("WS", str(workspace)),
+                MVN_POM_FILE=pom,
+                GITHUB_WORKSPACE=str(workspace),
+            )
+
+    def test_hands_on_the_pom_maven_reads(self) -> None:
+        """The POM passes relative to the workspace, as the OS resolves it.
+
+        A symlink then .. leads where it leads Maven, not where the text
+        reads.
+        """
+        for prefix, pom, expected in (
+            (".", "", "pom.xml"),
+            (".", "./core//pom.xml", "core/pom.xml"),
+            (".", "build-pom.xml", "build-pom.xml"),
+            ("core/..", "", "pom.xml"),
+            ("link/..", "", "real/pom.xml"),
+            ("WS", "", "pom.xml"),
+            ("WS/core", "pom.xml", "core/pom.xml"),
+        ):
+            with self.subTest(prefix=prefix, pom=pom):
+                verdict = self.resolve(prefix, pom)
+                self.assert_passes(verdict, f"resolver accepts '{prefix}'")
+                self.assertEqual(verdict.value("merge_pom_file"), expected)
+
+    def test_rejects_a_pom_outside_the_workspace_or_missing(self) -> None:
+        """A POM outside the workspace, absent or a directory fails."""
+        for prefix, pom in (
+            ("../outside", ""),
+            ("out", ""),
+            (".", "../pom.xml"),
+            ("WS/../outside", ""),
+            ("/elsewhere", ""),
+            ("", ""),
+            ("nopom", ""),
+            (".", "missing.xml"),
+            (".", "core"),
+            ("x\n::warning::injected", ""),
+        ):
+            with self.subTest(prefix=prefix, pom=pom):
+                verdict = self.resolve(prefix, pom)
+                self.assert_fails(verdict, f"resolver rejects '{prefix}'")
+                self.assertEqual(verdict.output, "")
+                self.assertFalse(verdict.warned())
 
 
 class SbomEnvironmentGuard(GuardCase):
@@ -439,11 +481,12 @@ class PomLocation(GuardCase):
 class MergeLaneGuardsMatchVerifyLane(ContractCase):
     """Merge lane: guards match the verify lane.
 
-    The merge lane runs the POM guard and the POM location as the verify
-    lane does, tested above through the verify lane's copies, so its own
-    must not drift from them. The whole step is compared, since its if:,
-    env: or shell: can break it as surely as its script. Its environment
-    guard differs on purpose and is tested on its own.
+    The merge lane runs the POM guard, the POM location and the reactor
+    POM resolver as the verify lane does, tested above through the
+    verify lane's copies, so its own must not drift from them. The whole
+    step is compared, since its if:, env: or shell: can break it as
+    surely as its script. Its environment guard differs on purpose and
+    is tested on its own.
     """
 
     def check_step_matches(
@@ -466,6 +509,12 @@ class MergeLaneGuardsMatchVerifyLane(ContractCase):
         """The merge lane's POM location is the verify lane's."""
         self.check_step_matches(
             load_workflow(MAVEN), load_workflow(MERGE), LOCATE
+        )
+
+    def test_reactor_pom_resolution_matches(self) -> None:
+        """The merge lane's reactor POM resolver is the verify lane's."""
+        self.check_step_matches(
+            load_workflow(MAVEN), load_workflow(MERGE), MERGE_POM
         )
 
     def test_a_drifted_condition_fails(self) -> None:
@@ -965,8 +1014,25 @@ class SbomSourceWiring(ContractCase):
         )
         self.assertEqual(
             text(with_of(merge).get("merge_pom_file")),
-            "${{ steps.pom-guard.outputs.merge_pom_file }}",
+            "${{ steps.merge-pom.outputs.merge_pom_file }}",
             f"{name}: '{SBOM_MERGE}' reads another reactor than the build",
+        )
+        resolver = step_of(build, MERGE_POM)
+        self.assertEqual(
+            text(resolver.get("if")),
+            "inputs.sbom_enabled && " + MERGES,
+            f"{name}: '{MERGE_POM}' does not follow sbom_source",
+        )
+        position = step_index(build, MERGE_POM)
+        self.assertLess(
+            step_index(build, "Checkout repository"),
+            position,
+            f"{name}: '{MERGE_POM}' resolves the POM before the checkout",
+        )
+        self.assertLess(
+            position,
+            steps_of(build).index(maven),
+            f"{name}: '{MERGE_POM}' resolves the POM after the build",
         )
         self.assertEqual(
             text(with_of(merge).get("merge_missing_policy")),
@@ -1065,6 +1131,18 @@ class SbomSourceWiring(ContractCase):
                 step_of(job_of(workflow, "build"), POM_GUARD)["if"] = (
                     "inputs.sbom_enabled && " + GENERATES
                 )
+                self.assert_check_fails(self.check_paths, workflow, name)
+
+    def test_a_resolver_before_the_checkout_fails(self) -> None:
+        """A reactor POM resolver moved ahead of the checkout fails."""
+        for name in (MAVEN, MERGE):
+            with self.subTest(workflow=name):
+                workflow = load_workflow(name)
+                steps = steps_of(job_of(workflow, "build"))
+                resolver = steps.pop(
+                    step_index(job_of(workflow, "build"), MERGE_POM)
+                )
+                steps.insert(0, resolver)
                 self.assert_check_fails(self.check_paths, workflow, name)
 
     def test_an_upload_of_generate_alone_fails(self) -> None:
