@@ -276,7 +276,7 @@ class ReactorPomResolution(GuardCase):
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch)
             workspace = root / "repo"
-            for directory in ("core", "real/child", "nopom"):
+            for directory in ("core", "real/child", "nopom", "copy", "leak"):
                 (workspace / directory).mkdir(parents=True)
             (root / "outside").mkdir()
             for path in (
@@ -289,6 +289,8 @@ class ReactorPomResolution(GuardCase):
                 (workspace / path).write_text("<project/>", encoding="utf-8")
             (workspace / "link").symlink_to("real/child")
             (workspace / "out").symlink_to("../outside")
+            (workspace / "copy/pom.xml").symlink_to("../core/pom.xml")
+            (workspace / "leak/pom.xml").symlink_to("../../outside/pom.xml")
             return self.run_guard(
                 workspace,
                 PATH_PREFIX=prefix.replace("WS", str(workspace)),
@@ -300,7 +302,7 @@ class ReactorPomResolution(GuardCase):
         """The POM passes relative to the workspace, as the OS resolves it.
 
         A symlink then .. leads where it leads Maven, not where the text
-        reads.
+        reads; a linked POM keeps its own directory, where Maven builds.
         """
         for prefix, pom, expected in (
             (".", "", "pom.xml"),
@@ -308,6 +310,7 @@ class ReactorPomResolution(GuardCase):
             (".", "build-pom.xml", "build-pom.xml"),
             ("core/..", "", "pom.xml"),
             ("link/..", "", "real/pom.xml"),
+            ("copy", "", "copy/pom.xml"),
             ("WS", "", "pom.xml"),
             ("WS/core", "pom.xml", "core/pom.xml"),
         ):
@@ -321,6 +324,8 @@ class ReactorPomResolution(GuardCase):
         for prefix, pom in (
             ("../outside", ""),
             ("out", ""),
+            ("leak", ""),
+            (".", ".."),
             (".", "../pom.xml"),
             ("WS/../outside", ""),
             ("/elsewhere", ""),

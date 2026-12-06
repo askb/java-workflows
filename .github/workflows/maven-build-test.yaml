@@ -1077,11 +1077,13 @@ jobs:
 
       # Under sbom_source: build the merge reads its modules from the
       # POM the build runs, which maven-build-action reaches as
-      # path_prefix/mvn_pom_file. Resolve that path on disk once the
+      # path_prefix/mvn_pom_file. Resolve its directory on disk once the
       # checkout is there, so a symlink or .. leads the merge where it
-      # leads Maven, and hand it on relative to the workspace, since the
-      # merge refuses an absolute one. A POM that is missing or resolves
-      # outside the workspace fails before anything is built.
+      # leads Maven, but keep the file name: Maven builds beside the POM
+      # it is given, even one linking elsewhere. Hand it on relative to
+      # the workspace, since the merge refuses an absolute one. A POM
+      # that is missing, or whose directory or target lies outside the
+      # workspace, fails before anything is built.
       - name: 'Resolve the reactor POM for the merge'
         id: merge-pom
         if: inputs.sbom_enabled && inputs.sbom_source == 'build'
@@ -1093,21 +1095,30 @@ jobs:
           set -euo pipefail
           workspace="$(realpath -- "${GITHUB_WORKSPACE}")"
           pom="${PATH_PREFIX}/${MVN_POM_FILE:-pom.xml}"
-          if ! reactor="$(realpath -- "${pom}" 2>/dev/null)"; then
-            reactor=''
+          name="$(basename -- "${pom}")"
+          dir=''
+          target=''
+          if dir="$(realpath -- "$(dirname -- "${pom}")" 2>/dev/null)"; then
+            target="$(realpath -- "${pom}" 2>/dev/null)" || target=''
           fi
-          case "${reactor}" in
-            *$'\n'* | *$'\r'*) reactor='' ;;
+          case "${dir}" in
+            "${workspace}") reactor="${name}" ;;
+            "${workspace}"/?*) reactor="${dir#"${workspace}"/}/${name}" ;;
+            *) reactor='' ;;
+          esac
+          case "${target}" in
             "${workspace}"/?*) ;;
             *) reactor='' ;;
           esac
-          if [ -z "${reactor}" ] || [ ! -f "${reactor}" ]; then
+          case "${reactor}" in
+            *$'\n'* | *$'\r'*) reactor='' ;;
+          esac
+          if [ -z "${reactor}" ] || [ ! -f "${pom}" ]; then
             echo '::error::path_prefix and mvn_pom_file select no POM' \
               'inside the workspace, where the merge reads the reactor.'
             exit 1
           fi
-          printf 'merge_pom_file=%s\n' "${reactor#"${workspace}"/}" \
-            >> "${GITHUB_OUTPUT}"
+          printf 'merge_pom_file=%s\n' "${reactor}" >> "${GITHUB_OUTPUT}"
 
       - name: 'Detect build metadata'
         id: metadata
